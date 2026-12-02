@@ -13,6 +13,7 @@ analyzer-storage.workspace = true
 analyzer-media.workspace = true
 analyzer-prompt.workspace = true
 chrono.workspace = true
+chrono-tz = "0.10"
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true

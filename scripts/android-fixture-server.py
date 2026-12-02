@@ -12,6 +12,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def reply_agent(self, body, chat, content):
+        if not chat or body.get("reasoning_effort") != "medium" or body["stream"]:
+            raise ValueError("Expected medium reasoning in Chat Completions")
+        system = body["messages"][0]["content"]
+        wire = json.dumps(content, ensure_ascii=False)
+        if "查询规划器" in system:
+            question = json.loads(content[0]["text"])["question"]
+            if "315" not in question or "昨天" not in question or "测试标记" in wire:
+                raise ValueError("Invalid planner input")
+            text = json.dumps({
+                "action": "answer", "chats": ["315"], "kinds": ["group"], "period": "yesterday",
+            })
+        elif "根据聊天数据直接回答" in system:
+            if "QQ昨天测试标记" not in wire or "微信昨天测试标记" not in wire or "QQ快捷验证" in wire:
+                raise ValueError("Agent retrieved the wrong dates or conversations")
+            text = "双平台昨天总结通过"
+        else:
+            if "QQ快捷验证" not in wire or "微信昨天测试标记" in wire:
+                raise ValueError("Quick summary retrieved the wrong conversation")
+            text = "收藏总结通过"
+        reply = json.dumps({
+            "choices": [{"message": {"content": text}}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 4},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(reply)
+
     def do_POST(self):
         if self.path not in ("/v1/chat/completions", "/v1/responses"):
             self.send_error(404)
@@ -24,10 +53,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length < 2_000_000:
                 raise ValueError("Invalid fixture request size")
             body = json.loads(self.rfile.read(length))
-            if body["model"] != "android-fixture" or body["stream"] is not True:
-                raise ValueError("Invalid fixture configuration")
             chat = self.path.endswith("chat/completions")
             content = body["messages"][-1]["content"] if chat else body["input"][0]["content"]
+            if body["model"] == "android-agent-fixture":
+                self.reply_agent(body, chat, content)
+                return
+            if body["model"] != "android-fixture" or body["stream"] is not True:
+                raise ValueError("Invalid fixture configuration")
             image_type = "image_url" if chat else "input_image"
             position = next(index for index, part in enumerate(content) if part["type"] == image_type)
             if position < 2 or "进度图" not in content[position - 1]["text"]:
@@ -37,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
                 image_url = image_url["url"]
             if not image_url.startswith("data:image/jpeg;base64,"):
                 raise ValueError("Image was not normalized")
-        except (KeyError, StopIteration, ValueError, TypeError):
+        except (KeyError, StopIteration, ValueError, TypeError) as error:
+            print(type(error).__name__, str(error), flush=True)
             self.send_error(400)
             return
 

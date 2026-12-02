@@ -6,7 +6,7 @@
 
 ```sh
 adb devices -l
-adb install -r dist/Chat-Analyzer-0.1.4-arm64-preview.apk
+adb install -r dist/Chat-Analyzer-0.1.5-arm64-preview.apk
 ```
 
 如 Android 报告签名不同，需要用与已装版本相同的签名构建 APK。应用的设置、模板和历史报告由手机本地保存，卸载应用会清除这些数据。
@@ -21,14 +21,35 @@ adb install -r dist/Chat-Analyzer-0.1.4-arm64-preview.apk
 
 筛选可按平台、账号、会话、成员、时间、关键词和内容类型组合。最新 N 条是从全部匹配记录中选取。自定义时间使用手机本地时区，格式为 `yyyy-MM-dd HH:mm`。预览页按时间正序显示，每页 40 条，可打开图片核对。单选一个群聊时，可为该群保存默认模型和模板。
 
+会话和成员默认各显示 6 个，已选项目也会保留在列表中。点击「展开其余」查看完整列表，或按名称搜索。置顶会话先显示，同一排序层里的会话及成员按最近发消息时间从新到旧显示。选中一个群聊或私聊后可以置顶。选中群聊还可以收藏，收藏可在首页查看。点击首页收藏群旁的「总结」，会用当前选定的模型和通用模板分析该群最近 24 小时的最多 500 条文本。
+
 ## 配置模型
 
 在预览页点「添加模型」，或者到「设置 → 模型与分析 → 模型提供商」。按照服务方文档填写协议、Base URL 和 Model ID。若服务需要认证，输入 API Key。对于兼容服务，确认它使用 `/chat/completions` 或 `/responses` 并填写相应协议。
 
 - 你的模型能读取图片时，勾选「支持图片输入」。文字模型使用「跳过图片内容」仍可保留聊天上下文。
 - 连接和图片测试使用内置内容。可从模型列表中选择，也可手动输入模型 ID。
-- 只有模型接受的可选参数才应填写。附加请求头加密存储，导出的配置不包含凭证。
+- 在模型的「推理等级」中可选择模型默认、关闭、极低、低、中、高、很高或最高。可用值取决于当前模型。已有自定义 JSON 也可以传服务方特有的推理字段。附加请求头加密存储，导出的配置不包含凭证。
 - 局域网服务可显式启用明文 HTTP，并使用本机或私有 IP。公共服务使用带有效证书的 HTTPS。
+
+## 用 Agent 查询聊天
+
+从底部进入「Agent」，选好模型后直接提问。例如输入「315 昨天聊了什么」，Agent 会在本地库匹配名称包含 315 的会话，按手机时区查找昨天的消息，合并有匹配记录的 QQ 和微信群聊。可以继续问「他们最后定了哪个时间？」或「找出有关订票的原话」。指定平台、成员昵称或具体日期可缩小范围。没有指定日期的新问题默认查最近七个日历日。
+
+模型先把问题转换成查询条件。生成总结和问答时，匹配的文本会发送给所选 API，每轮最多取最近 5,000 条。要求查看原话时，最多在手机上展示 20 条匹配消息。「新会话」清除当前追问上下文。完成的总结和问答也会出现在历史报告中，当前对话在应用进程内保留。
+
+## 命令行
+
+`cargo build --locked --release -p analyzer-cli` 生成 `target/release/chat-analyzer`。命令使用 `--db` 指定本地库，输出 JSON，适合自动化读取。CLI 可导入可读快照、列出会话和成员、查询消息、总结或问答、管理收藏与置顶，以及读取模板和报告。CLI 和 Android 共享 Rust 的数据库与查询逻辑。
+
+```sh
+target/release/chat-analyzer --db ./chats.sqlite3 import fixtures/mock/sample.json
+target/release/chat-analyzer --db ./chats.sqlite3 catalog
+target/release/chat-analyzer --db ./chats.sqlite3 search --query ./query.json
+target/release/chat-analyzer --db ./chats.sqlite3 --help
+```
+
+查询文件可从 `{"limit":100,"scopes":[{"platform":"mock","account_id":"demo","conversation_id":"release"}]}` 开始。通过 `save-profile` 保存模型配置。模型调用使用环境变量 `CHAT_ANALYZER_API_KEY`，或按需使用 `CHAT_ANALYZER_HEADERS_JSON` 指向本机请求头文件。调用 `agent --profile 模型配置ID --input 问题.json` 时，问题文件至少包含 `{"question":"315昨天聊了什么","timezone":"Asia/Shanghai"}`。追问时可把上次返回的 `query` 放入 `previous`，并附带 `previous_question` 和 `previous_answer`。
 
 ## 运行与回溯报告
 

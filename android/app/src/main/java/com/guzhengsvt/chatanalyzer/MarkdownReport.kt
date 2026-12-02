@@ -30,7 +30,7 @@ private val parser = Parser.builder().extensions(listOf(TablesExtension.create()
 private val references = Regex("\\[?(M[0-9]{5})]?(?![0-9])")
 
 @Composable
-internal fun MarkdownReport(markdown: String, onReference: (String) -> Unit) {
+internal fun MarkdownReport(markdown: String, onReference: ((String) -> Unit)? = null) {
     val document = remember(markdown) { parser.parse(markdown) }
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -42,7 +42,7 @@ internal fun MarkdownReport(markdown: String, onReference: (String) -> Unit) {
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
 @Composable
-private fun Block(node: Node, onReference: (String) -> Unit) {
+private fun Block(node: Node, onReference: ((String) -> Unit)?) {
     when (node) {
         is Heading -> Text(
             inlineText(node, onReference),
@@ -105,14 +105,14 @@ private fun CodeBlock(code: String) {
 }
 
 @Composable
-private fun inlineText(node: Node, onReference: (String) -> Unit): AnnotatedString {
+private fun inlineText(node: Node, onReference: ((String) -> Unit)?): AnnotatedString {
     val links = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
     return buildAnnotatedString {
         for (child in node.children()) appendInline(child, links, onReference, true)
     }
 }
 
-private fun AnnotatedString.Builder.appendInline(node: Node, links: TextLinkStyles, onReference: (String) -> Unit, scan: Boolean) {
+private fun AnnotatedString.Builder.appendInline(node: Node, links: TextLinkStyles, onReference: ((String) -> Unit)?, scan: Boolean) {
     fun descendants(scanReferences: Boolean = scan) {
         for (child in node.children()) appendInline(child, links, onReference, scanReferences)
     }
@@ -120,7 +120,7 @@ private fun AnnotatedString.Builder.appendInline(node: Node, links: TextLinkStyl
     when (node) {
         is org.commonmark.node.Text -> {
             val text = node.literal
-            if (!scan) { append(text); return }
+            if (!scan || onReference == null) { append(text); return }
             var offset = 0
             for (match in references.findAll(text)) {
                 append(text.substring(offset, match.range.first))

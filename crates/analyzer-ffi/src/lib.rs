@@ -1,4 +1,4 @@
-use analyzer_core::{Dataset, Job, Prepared, Report, RunOptions, Template};
+use analyzer_core::{Dataset, Job, Prepared, Report, RunOptions, Template, agent};
 use analyzer_provider::{Credentials, ModelProvider, OpenAiProvider, Part, Profile};
 use analyzer_source::{Query, Scope};
 use analyzer_source_import::{ImportedSource, NativeImport, NativeKind};
@@ -92,6 +92,70 @@ impl Engine {
         Ok(Arc::new(SourceHandle {
             dataset: Dataset::library(self.store.clone()).map_err(fail)?,
             store: self.store.clone(),
+        }))
+    }
+
+    pub fn set_chat_preferences(
+        &self,
+        scope: String,
+        pinned: bool,
+        favorite: bool,
+    ) -> Result<(), AppError> {
+        if !self
+            .store
+            .set_chat_preferences(&decode(&scope)?, pinned, favorite)
+            .map_err(fail)?
+        {
+            return Err(fail("会话不存在，或该会话不支持收藏"));
+        }
+        Ok(())
+    }
+
+    pub fn quick_summary(
+        &self,
+        scope: String,
+        config: String,
+        credentials: String,
+    ) -> Result<Arc<RunHandle>, AppError> {
+        let scope: Scope = decode(&scope)?;
+        let profile: Profile = decode(&config)?;
+        let credentials: Credentials = decode(&credentials)?;
+        let store = self.store.clone();
+        Ok(RunHandle::spawn(move |job| async move {
+            let dataset = Dataset::library(store.clone()).map_err(fail)?;
+            let query = agent::quick_query(scope, chrono::Utc::now().timestamp_millis());
+            let prepared = tokio::select! {
+                biased;
+                _ = job.cancel.cancelled() => return Err(fail("任务已取消")),
+                result = dataset.prepare(query, &store) => result.map_err(fail)?,
+            };
+            agent::report(
+                job,
+                &store,
+                Arc::new(prepared),
+                profile,
+                credentials,
+                String::new(),
+            )
+            .await
+            .map_err(fail)
+        }))
+    }
+
+    pub fn ask_agent(
+        &self,
+        input: String,
+        config: String,
+        credentials: String,
+    ) -> Result<Arc<RunHandle>, AppError> {
+        let input: agent::AgentInput = decode(&input)?;
+        let profile: Profile = decode(&config)?;
+        let credentials: Credentials = decode(&credentials)?;
+        let store = self.store.clone();
+        Ok(RunHandle::spawn(move |job| async move {
+            agent::ask(job, store, profile, credentials, input)
+                .await
+                .map_err(fail)
         }))
     }
 
@@ -401,29 +465,40 @@ impl PreviewHandle {
         let profile: Profile = decode(&config)?;
         let credentials: Credentials = decode(&credentials)?;
         let options: RunOptions = decode(&options)?;
-        let job = Arc::new(Job::default());
-        let state = Arc::new(Mutex::new(None));
-        let run = Arc::new(RunHandle {
-            job: job.clone(),
-            result: state.clone(),
-        });
         let store = self.store.clone();
         let prepared = self.prepared.clone();
-        runtime().spawn(async move {
-            let result = job
-                .run(&store, prepared, profile, credentials, options)
+        Ok(RunHandle::spawn(move |job| async move {
+            job.run(&store, prepared, profile, credentials, options)
                 .await
-                .map_err(|error| error.to_string());
-            *state.lock().expect("result lock") = Some(result);
-        });
-        Ok(run)
+                .map_err(fail)
+        }))
     }
 }
+
+type RunResult = Arc<Mutex<Option<Result<String, AppError>>>>;
 
 #[derive(uniffi::Object)]
 pub struct RunHandle {
     job: Arc<Job>,
-    result: Arc<Mutex<Option<Result<Report, String>>>>,
+    result: RunResult,
+}
+
+impl RunHandle {
+    fn spawn<T, F>(start: impl FnOnce(Arc<Job>) -> F) -> Arc<Self>
+    where
+        T: Serialize + Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        let job = Arc::new(Job::default());
+        let result = RunResult::default();
+        let future = start(job.clone());
+        let state = result.clone();
+        runtime().spawn(async move {
+            let value = future.await.and_then(|result| encode(&result));
+            *state.lock().expect("result lock") = Some(value);
+        });
+        Arc::new(Self { job, result })
+    }
 }
 
 #[uniffi::export]
@@ -435,7 +510,7 @@ impl RunHandle {
     pub fn result(&self) -> Result<Option<String>, AppError> {
         let result = self.result.lock().map_err(|_| fail("分析状态不可用"))?;
         match result.as_ref() {
-            Some(Ok(report)) => Ok(Some(encode(&report)?)),
+            Some(Ok(result)) => Ok(Some(result.clone())),
             Some(Err(error)) => Err(fail(error)),
             None => Ok(None),
         }

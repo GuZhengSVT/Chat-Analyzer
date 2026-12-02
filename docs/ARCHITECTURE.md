@@ -13,6 +13,8 @@ flowchart LR
     Root --> FFI
     FFI --> Source[Rust 数据源]
     FFI --> Analysis[Rust 分析引擎]
+    Command[CLI] --> Analysis
+    Command --> SQLite
     Source --> Analysis
     Analysis --> Media[模板与图片预处理]
     Analysis --> SQLite[应用 SQLite]
@@ -26,9 +28,10 @@ flowchart LR
 | analyzer-provider | Chat Completions / Responses 请求、模型列表、SSE、用量和接口错误 |
 | analyzer-media | 原图或缩略图读取、大小限制、JPEG 重编码和图片预览 |
 | analyzer-prompt | 内置提示词、固定变量替换和聊天数据边界 |
-| analyzer-core | 稳定筛选、预览、分块、取消、渐进合并、摘要复用与费用 |
-| analyzer-storage | 私有 SQLite 聊天库、命名覆盖、配置、模板、报告、增量游标和成功分块 |
+| analyzer-core | 稳定筛选、预览、分块、取消、自然语言查询规划、渐进合并、摘要复用与费用 |
+| analyzer-storage | 私有 SQLite 聊天库、命名覆盖、群聊收藏和会话置顶、配置、模板、报告、增量游标和成功分块 |
 | analyzer-ffi | Android 句柄、后台 Tokio 运行时和序列化边界 |
+| analyzer-cli | 共享 Rust 查询与分析接口、面向脚本的 JSON 结果 |
 
 ## 数据源与消息身份
 
@@ -47,6 +50,10 @@ flowchart LR
 分析任务通过取消令牌停止排队工作和当前客户端请求。已经到达模型服务的请求可能仍在服务端执行或计费。成功分块摘要随请求指纹保存在 SQLite，失败后可显式复用。成功生成报告时，SQLite 以事务保存报告和游标并清除本次分块。设置可主动清理分块，中间摘要最长保留约 30 天并在下一次启动时清理。
 
 Rust 通过 reqwest/rustls 保持 TLS 证书验证，禁用跨请求重定向。可显式开启本机和私有 IP 的 HTTP；系统默认网络和代理按 Android 环境适配。每次请求仅使用用户输入的模型和 API 地址。费用是按配置及接口 Usage 算出的估算。
+
+## Agent 查询
+
+Agent 使用当前用户配置的模型，把问题和会话上下文转换成结构化查询条件。Rust 在本地把名称匹配到平台、账号与会话的组合键，解析手机时区中的日期边界，校验条件并用聊天库索引筛选。聊天正文只进入随后生成答案的分析请求。用户要求查原话时直接返回本地查询页。已有分块、报告和取消流程用于 Agent 问答与收藏群总结。Android 通过 UniFFI 调用同一套 Rust 函数，CLI 从外部独立运行并以 JSON 返回结果。
 
 ## 保存与密钥
 

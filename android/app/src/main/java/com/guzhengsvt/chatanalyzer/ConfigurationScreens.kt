@@ -24,7 +24,7 @@ internal fun SettingsScreen(model: AnalyzerModel) {
         )) {
             OutlinedButton(onClick = { model.navigate(screen) }, modifier = Modifier.fillMaxWidth()) { Text(title) }
         }
-        Text("Chat Analyzer 0.1.4", style = MaterialTheme.typography.bodySmall)
+        Text("Chat Analyzer 0.1.5", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -165,6 +165,17 @@ internal fun ProvidersScreen(model: AnalyzerModel) {
     }
 }
 
+private val reasoningLevels = linkedMapOf(
+    null to "模型默认",
+    "none" to "关闭 (none)",
+    "minimal" to "极低 (minimal)",
+    "low" to "低 (low)",
+    "medium" to "中 (medium)",
+    "high" to "高 (high)",
+    "xhigh" to "很高 (xhigh)",
+    "max" to "最高 (max)",
+)
+
 private fun protocolName(protocol: String) = if (protocol == "openai_responses") "OpenAI Responses" else "OpenAI Chat Completions"
 
 @Composable
@@ -182,6 +193,8 @@ private fun ProfileEditor(model: AnalyzerModel, profile: Profile, close: () -> U
     var vision by remember { mutableStateOf(profile.vision) }
     var streaming by remember { mutableStateOf(profile.stream) }
     var reasoning by remember { mutableStateOf(profile.reasoning) }
+    var effort by remember { mutableStateOf(profile.reasoningEffort) }
+    var effortMenu by remember { mutableStateOf(false) }
     var lan by remember { mutableStateOf(profile.allowLanHttp) }
     var proxy by remember { mutableStateOf(profile.proxy.orEmpty()) }
     var parameters by remember { mutableStateOf(fileCodec.encodeToString(profile.parameters)) }
@@ -206,7 +219,8 @@ private fun ProfileEditor(model: AnalyzerModel, profile: Profile, close: () -> U
             contextWindow = context.toIntOrNull() ?: error("上下文长度无效"),
             maxOutputTokens = if (max.isBlank()) null else max.toIntOrNull() ?: error("输出长度无效"),
             timeoutSeconds = timeout.toLongOrNull() ?: error("超时时间无效"),
-            vision = vision, stream = streaming, reasoning = reasoning, allowLanHttp = lan, proxy = proxy.trim().ifEmpty { null },
+            vision = vision, stream = streaming, reasoning = reasoning, reasoningEffort = effort,
+            allowLanHttp = lan, proxy = proxy.trim().ifEmpty { null },
             parameters = if (parameters.isBlank()) JsonObject(emptyMap()) else codec.decodeFromString(parameters),
             extraBody = if (extra.isBlank()) JsonObject(emptyMap()) else codec.decodeFromString(extra),
             prices = pricing,
@@ -263,7 +277,22 @@ private fun ProfileEditor(model: AnalyzerModel, profile: Profile, close: () -> U
         Section("能力与参数")
         Toggle("支持图片输入", vision) { vision = it }
         Toggle("启用流式输出", streaming) { streaming = it }
-        Toggle("允许推理参数", reasoning) { reasoning = it }
+        Box {
+            OutlinedButton(onClick = { effortMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("推理等级 · ${reasoningLevels[effort] ?: effort}")
+            }
+            DropdownMenu(expanded = effortMenu, onDismissRequest = { effortMenu = false }) {
+                for ((level, label) in reasoningLevels) {
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        effort = level
+                        if (level == null) reasoning = false
+                        effortMenu = false
+                    })
+                }
+            }
+        }
+        if (reasoning && effort == null) Toggle("允许旧配置中的推理参数", reasoning) { reasoning = it }
+        Text("请选择模型支持的推理等级。", style = MaterialTheme.typography.bodySmall)
         Field(context, { context = it }, "上下文 Token", numeric = true)
         Field(max, { max = it }, "最大输出 Token（可选）", numeric = true)
         Field(timeout, { timeout = it }, "超时秒数", numeric = true)

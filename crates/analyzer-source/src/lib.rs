@@ -48,6 +48,12 @@ pub struct Conversation {
     pub platform: Platform,
     pub name: String,
     pub kind: ConversationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -56,6 +62,7 @@ pub struct Member {
     pub name: String,
     pub platform: Platform,
     pub account_id: String,
+    pub latest_ms: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -394,9 +401,16 @@ pub fn unique_members(messages: impl Iterator<Item = Arc<Message>>) -> Vec<Membe
                 name: message.sender_name.clone(),
                 platform: message.source,
                 account_id: message.account_id.clone(),
+                latest_ms: message.timestamp_ms,
             })
         })
         .collect::<Vec<_>>();
-    members.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    members.sort_by(|left, right| {
+        right
+            .latest_ms
+            .cmp(&left.latest_ms)
+            .then(left.name.cmp(&right.name))
+            .then(left.id.cmp(&right.id))
+    });
     members
 }

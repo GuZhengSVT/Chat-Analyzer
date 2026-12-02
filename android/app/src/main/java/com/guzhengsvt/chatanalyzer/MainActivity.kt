@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,17 +93,24 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
     }
     fun back() {
         model.navigate(when (model.screen) {
-            Screen.Filter, Screen.History, Screen.Settings -> Screen.Home
+            Screen.Filter, Screen.History, Screen.Agent, Screen.Settings -> Screen.Home
             Screen.Templates, Screen.SettingsAnalysis, Screen.SettingsAppearance, Screen.SettingsData, Screen.SettingsUsage -> Screen.Settings
             Screen.Preview -> Screen.Filter
-            Screen.Running -> Screen.Preview
-            Screen.Report -> if (model.report?.id == model.liveReportId) Screen.Preview else Screen.History
+            Screen.Running -> if (model.quickRun) Screen.Home else Screen.Preview
+            Screen.Report -> when {
+                model.quickRun -> Screen.Home
+                model.report?.id == model.liveReportId -> Screen.Preview
+                else -> Screen.History
+            }
             Screen.Providers -> model.providerReturn
             Screen.Home -> Screen.Home
         })
     }
     BackHandler(model.screen != Screen.Home) { back() }
+    val agent = model.screen == Screen.Agent
+    val agentKeyboard = agent && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
+        modifier = if (agent) Modifier.imePadding() else Modifier,
         topBar = {
             TopAppBar(
                 title = { Text(when (model.screen) {
@@ -112,6 +120,7 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
                     Screen.Running -> "分析进度"
                     Screen.Report -> "分析报告"
                     Screen.History -> "历史记录"
+                    Screen.Agent -> "Agent"
                     Screen.Templates -> "提示词模板"
                     Screen.Settings -> "设置"
                     Screen.SettingsAnalysis -> "模型与分析"
@@ -128,13 +137,13 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
             )
         },
         bottomBar = {
-            if (model.screen in setOf(Screen.Home, Screen.History, Screen.Settings)) {
+            if (!agentKeyboard && model.screen in setOf(Screen.Home, Screen.History, Screen.Agent, Screen.Settings)) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
                     Row(
                         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 8.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        for ((target, label) in listOf(Screen.Home to "首页", Screen.History to "历史", Screen.Settings to "设置")) {
+                        for ((target, label) in listOf(Screen.Home to "首页", Screen.Agent to "Agent", Screen.History to "历史", Screen.Settings to "设置")) {
                             if (model.screen == target) FilledTonalButton(onClick = { model.navigate(target) }, modifier = Modifier.weight(1f)) { Text(label) }
                             else TextButton(onClick = { model.navigate(target) }, modifier = Modifier.weight(1f)) { Text(label) }
                         }
@@ -144,7 +153,7 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
         },
     ) { insets ->
         Column(Modifier.fillMaxSize().padding(insets)) {
-            if (model.busy && model.screen != Screen.Running) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (model.busy && model.screen != Screen.Running && !model.agentActive) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (model.importing) TextButton(onClick = model::cancelImport) { Text("取消导入") }
             key(model.screen) {
                 when (model.screen) {
@@ -154,6 +163,7 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
                     Screen.Running -> Running(model)
                     Screen.Report -> ResultScreen(model)
                     Screen.History -> History(model)
+                    Screen.Agent -> AgentScreen(model)
                     Screen.Templates -> TemplatesScreen(model)
                     Screen.Settings -> SettingsScreen(model)
                     Screen.SettingsAnalysis -> AnalysisSettings(model)
@@ -229,6 +239,7 @@ private data class AliasTarget(val scope: Scope, val sender: String?, val curren
 
 @Composable
 private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
+    var showFavorites by remember { mutableStateOf(false) }
     Page {
         val source = model.index?.status
         ElevatedCard(Modifier.fillMaxWidth()) {
@@ -244,6 +255,31 @@ private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
             }
         }
         if (source != null) {
+            val favorites = model.index?.conversations.orEmpty().filter { it.favorite }
+                .sortedByDescending { it.latestMs }
+            if (favorites.isNotEmpty()) {
+                Section("收藏群聊")
+                val profile = model.profiles.firstOrNull { it.id == model.selectedProfileId }
+                if (profile != null) Text("最近 24 小时 · 最多 500 条文本 · 发送至 ${profile.name}",
+                    style = MaterialTheme.typography.bodySmall)
+                else TextButton(onClick = { model.openProviders(Screen.Home) }) { Text("添加模型以总结收藏群聊") }
+                (if (showFavorites) favorites else favorites.take(3)).forEach { chat ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(chat.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(platformLabel(chat.platform), style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(onClick = { model.summarizeFavorite(chat) },
+                                enabled = profile != null && !model.busy) { Text("总结") }
+                        }
+                    }
+                }
+                if (favorites.size > 3) TextButton(onClick = { showFavorites = !showFavorites }) {
+                    Text(if (showFavorites) "收起收藏" else "查看全部 ${favorites.size} 个收藏")
+                }
+            }
             Section("快捷分析")
             Choices {
                 Choice("今日群聊", false) {
@@ -284,6 +320,8 @@ private fun Filter(model: AnalyzerModel) {
     }
     var conversationSearch by remember { mutableStateOf("") }
     var memberSearch by remember { mutableStateOf("") }
+    var showChats by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
     var limit by remember { mutableStateOf(current.limit.toString()) }
     var include by remember { mutableStateOf(current.includeKeywords.joinToString("，")) }
     var exclude by remember { mutableStateOf(current.excludeKeywords.joinToString("，")) }
@@ -292,7 +330,16 @@ private fun Filter(model: AnalyzerModel) {
     var quick by remember { mutableStateOf(0L) }
     var alias by remember { mutableStateOf<AliasTarget?>(null) }
     var editMembers by remember { mutableStateOf(false) }
-    val selectedGroup = available.firstOrNull { current.scopes.singleOrNull() == it.scope && it.kind == "group" }
+    val selectedChat = available.firstOrNull { current.scopes.singleOrNull() == it.scope }
+    val selectedGroup = selectedChat?.takeIf { it.kind == "group" }
+    val matchingChats = available.filter { it.name.contains(conversationSearch, true) }
+    val visibleChats = if (showChats) matchingChats else matchingChats.filterIndexed { position, chat ->
+        position < 6 || chat.scope in current.scopes
+    }
+    val matchingMembers = model.members.filter { it.name.contains(memberSearch, true) }
+    val visibleMembers = if (showMembers) matchingMembers else matchingMembers.filterIndexed { position, member ->
+        position < 6 || member.scope in current.senders
+    }
 
     fun changeScope(value: Query) = model.updateScope(value.copy(scopes = emptyList(), senders = emptyList()))
 
@@ -320,33 +367,44 @@ private fun Filter(model: AnalyzerModel) {
             Choice("群聊", "group" in current.kinds) { changeScope(current.copy(kinds = current.kinds.toggle("group"))) }
             Choice("私聊", "direct" in current.kinds) { changeScope(current.copy(kinds = current.kinds.toggle("direct"))) }
         }
-        Field(conversationSearch, { conversationSearch = it }, "搜索会话")
+        Field(conversationSearch, { conversationSearch = it; showChats = false }, "搜索会话")
         Choices {
             Choice("全部匹配会话", current.scopes.isEmpty()) { model.updateScope(current.copy(scopes = emptyList(), senders = emptyList())) }
-            val matches = available.filter { it.name.contains(conversationSearch, true) }
-            matches.take(40).forEach { conversation ->
-                Choice(conversation.name, conversation.scope in current.scopes) {
+            visibleChats.forEach { conversation ->
+                val prefix = if (conversation.pinned) "置顶 · " else ""
+                Choice("${prefix}${conversation.name} · ${platformLabel(conversation.platform)}", conversation.scope in current.scopes) {
                     model.updateScope(current.copy(scopes = current.scopes.toggle(conversation.scope), senders = emptyList()))
                 }
             }
-            if (matches.size > 40) Text("搜索以查找其余会话")
         }
-        if (selectedGroup != null) {
+        if (showChats || matchingChats.size > visibleChats.size) TextButton(onClick = { showChats = !showChats }) {
+            Text(if (showChats) "收起会话" else "展开其余 ${matchingChats.size - visibleChats.size} 个会话")
+        }
+        if (selectedChat != null) {
             Choices {
-                OutlinedButton(onClick = { alias = AliasTarget(selectedGroup.scope, null, selectedGroup.name) }) { Text("修改群名称") }
-                OutlinedButton(onClick = { editMembers = true }) { Text("群成员备注") }
+                OutlinedButton(
+                    onClick = { model.setChatPreferences(selectedChat, pinned = !selectedChat.pinned) }, enabled = !model.busy,
+                ) { Text(if (selectedChat.pinned) "取消置顶" else "置顶会话") }
+                if (selectedGroup != null) {
+                    OutlinedButton(
+                        onClick = { model.setChatPreferences(selectedGroup, favorite = !selectedGroup.favorite) }, enabled = !model.busy,
+                    ) { Text(if (selectedGroup.favorite) "取消收藏" else "收藏群聊") }
+                    OutlinedButton(onClick = { alias = AliasTarget(selectedGroup.scope, null, selectedGroup.name) }) { Text("修改群名称") }
+                    OutlinedButton(onClick = { editMembers = true }) { Text("群成员备注") }
+                }
             }
         }
-        Field(memberSearch, { memberSearch = it }, "搜索成员")
+        Field(memberSearch, { memberSearch = it; showMembers = false }, "搜索成员")
         Choices {
             Choice("全部成员", current.senders.isEmpty()) { model.query = current.copy(senders = emptyList()) }
-            val matches = model.members.filter { it.name.contains(memberSearch, true) }
-            matches.take(40).forEach { member ->
+            visibleMembers.forEach { member ->
                 val account = source.accounts.firstOrNull { it.platform == member.platform && it.id == member.accountId }
                 val label = if (accounts.size > 1) "${member.name} · ${account?.name ?: platformLabel(member.platform)}" else member.name
                 Choice(label, member.scope in current.senders) { model.query = current.copy(senders = current.senders.toggle(member.scope)) }
             }
-            if (matches.size > 40) Text("搜索以查找其余成员")
+        }
+        if (showMembers || matchingMembers.size > visibleMembers.size) TextButton(onClick = { showMembers = !showMembers }) {
+            Text(if (showMembers) "收起成员" else "展开其余 ${matchingMembers.size - visibleMembers.size} 名成员")
         }
         HorizontalDivider()
         Section("时间和消息")

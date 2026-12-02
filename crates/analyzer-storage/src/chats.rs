@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS chat_aliases (
     platform INTEGER NOT NULL, account TEXT NOT NULL, conversation TEXT NOT NULL,
     sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(platform, account, conversation, sender)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chat_preferences (
+    platform INTEGER NOT NULL, account TEXT NOT NULL, conversation TEXT NOT NULL,
+    pinned INTEGER NOT NULL, favorite INTEGER NOT NULL,
+    PRIMARY KEY(platform, account, conversation)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS chat_native_marks (
     platform INTEGER NOT NULL, account TEXT NOT NULL, timestamp INTEGER NOT NULL,
     PRIMARY KEY(platform, account)
@@ -169,7 +174,16 @@ impl Store {
             .query_map([], |row| row.get::<_, String>(0))?
             .map(|row| Ok(serde_json::from_str(&row?)?))
             .collect::<Result<_, StorageError>>()?;
-        let mut rooms = db.prepare("SELECT r.platform,r.account,r.conversation,coalesce(a.name,r.name),r.is_group FROM chat_conversations r LEFT JOIN chat_aliases a ON a.platform=r.platform AND a.account=r.account AND a.conversation=r.conversation AND a.sender='' ORDER BY 4,1,2,3")?;
+        let mut rooms = db.prepare(
+            "SELECT r.platform,r.account,r.conversation,coalesce(a.name,r.name),r.is_group,
+             (SELECT max(m.timestamp) FROM chat_messages m WHERE
+               (m.platform,m.account,m.conversation)=(r.platform,r.account,r.conversation)),
+             coalesce(p.pinned,0),coalesce(p.favorite,0)
+             FROM chat_conversations r LEFT JOIN chat_aliases a ON
+               (a.platform,a.account,a.conversation)=(r.platform,r.account,r.conversation) AND a.sender=''
+             LEFT JOIN chat_preferences p USING(platform,account,conversation)
+             ORDER BY 7 DESC,6 DESC,4,1,2,3",
+        )?;
         let conversations = rooms
             .query_map([], |row| {
                 Ok(Conversation {
@@ -178,6 +192,9 @@ impl Store {
                     id: row.get(2)?,
                     name: row.get(3)?,
                     kind: kind(row.get(4)?),
+                    latest_ms: row.get(5)?,
+                    pinned: row.get(6)?,
+                    favorite: row.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -195,10 +212,10 @@ impl Store {
     pub fn chat_members(&self, scopes: &[Scope]) -> Result<Vec<Member>, StorageError> {
         let db = self.0.lock().map_err(|_| StorageError::Lock)?;
         let selected: HashSet<_> = scopes.iter().collect();
-        let mut statement = db.prepare("SELECT m.platform,m.account,m.conversation,m.sender,coalesce(a.name,m.name) FROM chat_members m LEFT JOIN chat_aliases a USING(platform,account,conversation,sender) ORDER BY a.name IS NOT NULL DESC, m.observed DESC")?;
+        let mut statement = db.prepare("SELECT m.platform,m.account,m.conversation,m.sender,coalesce(a.name,m.name),m.observed,a.name IS NOT NULL FROM chat_members m LEFT JOIN chat_aliases a USING(platform,account,conversation,sender) ORDER BY 7 DESC,m.observed DESC,m.platform,m.account,m.conversation,m.sender")?;
         let mut rows = statement.query([])?;
         let mut result = vec![];
-        let mut seen = HashSet::new();
+        let mut seen = std::collections::HashMap::<_, usize>::new();
         while let Some(row) = rows.next()? {
             let scope = Scope {
                 platform: platform(row.get(0)?),
@@ -209,16 +226,31 @@ impl Store {
                 continue;
             }
             let id: String = row.get(3)?;
-            if seen.insert((scope.platform, scope.account_id.clone(), id.clone())) {
-                result.push(Member {
-                    platform: scope.platform,
-                    account_id: scope.account_id,
-                    id,
-                    name: row.get(4)?,
-                });
+            let latest_ms: i64 = row.get(5)?;
+            let key = (scope.platform, scope.account_id.clone(), id.clone());
+            match seen.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    let member: &mut Member = &mut result[*entry.get()];
+                    member.latest_ms = member.latest_ms.max(latest_ms);
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(result.len());
+                    result.push(Member {
+                        platform: scope.platform,
+                        account_id: scope.account_id,
+                        id,
+                        name: row.get(4)?,
+                        latest_ms,
+                    });
+                }
             }
         }
-        result.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        result.sort_by(|a, b| {
+            b.latest_ms
+                .cmp(&a.latest_ms)
+                .then(a.name.cmp(&b.name))
+                .then(a.id.cmp(&b.id))
+        });
         Ok(result)
     }
 
@@ -253,13 +285,20 @@ impl Store {
                 before.id.clone().into(),
             ]);
         }
-        if let [scope] = &query.scopes[..] {
-            sql.push_str(" AND m.platform=? AND m.account=? AND m.conversation=?");
-            values.extend([
-                code(scope.platform).into(),
-                scope.account_id.clone().into(),
-                scope.conversation_id.clone().into(),
-            ]);
+        if !query.scopes.is_empty() && query.scopes.len() <= 100 {
+            sql.push_str(" AND (m.platform,m.account,m.conversation) IN (VALUES ");
+            for (index, scope) in query.scopes.iter().enumerate() {
+                if index > 0 {
+                    sql.push(',');
+                }
+                sql.push_str("(?,?,?)");
+                values.extend([
+                    code(scope.platform).into(),
+                    scope.account_id.clone().into(),
+                    scope.conversation_id.clone().into(),
+                ]);
+            }
+            sql.push(')');
         }
         sql.push_str(" ORDER BY m.timestamp DESC,m.platform DESC,m.account DESC,m.conversation DESC,m.id DESC");
         let mut statement = db.prepare(&sql)?;
@@ -294,6 +333,22 @@ impl Store {
         })
     }
 
+    pub fn set_chat_preferences(
+        &self,
+        scope: &Scope,
+        pinned: bool,
+        favorite: bool,
+    ) -> Result<bool, StorageError> {
+        let db = self.0.lock().map_err(|_| StorageError::Lock)?;
+        let changed = db.execute(
+            "INSERT INTO chat_preferences SELECT platform,account,conversation,?,?
+             FROM chat_conversations WHERE (platform,account,conversation)=(?,?,?) AND (?=0 OR is_group=1)
+             ON CONFLICT DO UPDATE SET pinned=excluded.pinned,favorite=excluded.favorite",
+            params![pinned, favorite, code(scope.platform), scope.account_id, scope.conversation_id, favorite],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn chat_alias(
         &self,
         scope: &Scope,
@@ -323,7 +378,7 @@ impl Store {
             tx.execute("DELETE FROM chat_messages WHERE timestamp < ? AND EXISTS (SELECT 1 FROM chat_conversations r WHERE (r.platform,r.account,r.conversation)=(chat_messages.platform,chat_messages.account,chat_messages.conversation) AND r.is_group=1)", [cutoff])?
         } else {
             let count = tx.execute("DELETE FROM chat_messages", [])?;
-            tx.execute_batch("DELETE FROM chat_native_marks; DELETE FROM chat_aliases; DELETE FROM sync_checkpoints;")?;
+            tx.execute_batch("DELETE FROM chat_native_marks; DELETE FROM chat_aliases; DELETE FROM chat_preferences; DELETE FROM sync_checkpoints;")?;
             count
         };
         tx.execute_batch("DELETE FROM chat_members WHERE NOT EXISTS (SELECT 1 FROM chat_messages q WHERE (q.platform,q.account,q.conversation,q.sender)=(chat_members.platform,chat_members.account,chat_members.conversation,chat_members.sender));
@@ -417,6 +472,9 @@ mod tests {
             platform: account.platform,
             name: name.into(),
             kind,
+            latest_ms: None,
+            pinned: false,
+            favorite: false,
         };
         let messages = [
             ("one", "room", 10),
@@ -500,6 +558,50 @@ mod tests {
         assert!(next.next_before.is_none());
         let all = store.chat_page(&Query::default(), None, 10).unwrap();
         assert_eq!(all.messages[0].id, "direct");
+    }
+
+    #[test]
+    fn preferences_survive_reopen_and_last_message_orders_unpinned_chats() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let data = sample();
+        store.save_chat_data(&data, false, || false).unwrap();
+        let rooms = store.chat_catalog().unwrap().conversations;
+        let group = &rooms[0];
+        let direct = &rooms[1];
+        assert_eq!(group.latest_ms, Some(20));
+        assert_eq!(direct.latest_ms, Some(5));
+        assert!(
+            !store
+                .set_chat_preferences(&direct.scope(), true, true)
+                .unwrap()
+        );
+        assert!(
+            store
+                .set_chat_preferences(&group.scope(), false, true)
+                .unwrap()
+        );
+        assert!(
+            store
+                .set_chat_preferences(&direct.scope(), true, false)
+                .unwrap()
+        );
+        drop(store);
+
+        let store = Store::open(file.path()).unwrap();
+        let reopened = store.chat_catalog().unwrap().conversations;
+        assert_eq!(reopened[0].scope(), direct.scope());
+        assert!(reopened[0].pinned && !reopened[0].favorite);
+        assert!(reopened[1].favorite && !reopened[1].pinned);
+        assert!(
+            store
+                .set_chat_preferences(&direct.scope(), false, false)
+                .unwrap()
+        );
+        assert_eq!(
+            store.chat_catalog().unwrap().conversations[0].scope(),
+            group.scope()
+        );
     }
 
     #[test]

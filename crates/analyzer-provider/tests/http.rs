@@ -182,3 +182,35 @@ async fn rejects_public_http_and_does_not_send_unapproved_redirect() {
     assert!(model.complete("test", &[], &|_| {}).await.is_err());
     assert!(redirect.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn explicit_reasoning_levels_use_protocol_specific_fields_and_default_is_omitted() {
+    let server = MockServer::start().await;
+    for protocol in [Protocol::OpenaiChatCompletions, Protocol::OpenaiResponses] {
+        let endpoint = match protocol {
+            Protocol::OpenaiChatCompletions => "/v1/chat/completions",
+            Protocol::OpenaiResponses => "/v1/responses",
+        };
+        Mock::given(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(match protocol {
+                Protocol::OpenaiChatCompletions => json!({"choices":[{"message":{"content":"ok"}}]}),
+                Protocol::OpenaiResponses => json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}),
+            }))
+            .expect(2).mount(&server).await;
+        for effort in [None, Some(ReasoningEffort::High)] {
+            let mut config = profile(&server.uri(), protocol, false);
+            config.reasoning_effort = effort;
+            let provider = OpenAiProvider::new(config, &Credentials::default()).unwrap();
+            provider.complete("test", &[], &|_| {}).await.unwrap();
+        }
+    }
+    let requests = server.received_requests().await.unwrap();
+    let bodies = requests
+        .iter()
+        .map(|request| request.body_json::<serde_json::Value>().unwrap())
+        .collect::<Vec<_>>();
+    assert!(bodies[0].get("reasoning_effort").is_none());
+    assert_eq!(bodies[1]["reasoning_effort"], "high");
+    assert!(bodies[2].get("reasoning").is_none());
+    assert_eq!(bodies[3]["reasoning"]["effort"], "high");
+}

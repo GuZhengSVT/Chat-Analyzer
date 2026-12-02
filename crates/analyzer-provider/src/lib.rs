@@ -17,6 +17,18 @@ pub enum Protocol {
     OpenaiResponses,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Profile {
     pub id: String,
@@ -29,6 +41,8 @@ pub struct Profile {
     pub vision: bool,
     #[serde(default)]
     pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub stream: bool,
     pub context_window: u32,
@@ -337,6 +351,18 @@ impl OpenAiProvider {
                 return Err(ProviderError::Config("附加 JSON 中含保留字段"));
             }
             data.insert(name.clone(), value.clone());
+        }
+        if let Some(effort) = self.profile.reasoning_effort {
+            if responses {
+                let mut reasoning = data
+                    .remove("reasoning")
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+                reasoning.insert("effort".into(), json!(effort));
+                data.insert("reasoning".into(), Value::Object(reasoning));
+            } else {
+                data.insert("reasoning_effort".into(), json!(effort));
+            }
         }
         Ok(body)
     }

@@ -20,6 +20,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub mod agent;
 mod library;
 use library::Library;
 
@@ -642,8 +643,21 @@ impl Job {
         credentials: Credentials,
         options: RunOptions,
     ) -> Result<Report, AnalyzeError> {
+        self.run_with_usage(store, prepared, profile, credentials, options, vec![])
+            .await
+    }
+
+    async fn run_with_usage(
+        self: &Arc<Self>,
+        store: &Store,
+        prepared: Arc<Prepared>,
+        profile: Profile,
+        credentials: Credentials,
+        options: RunOptions,
+        usage: Vec<Completion>,
+    ) -> Result<Report, AnalyzeError> {
         let result = self
-            .run_inner(store, prepared, profile, credentials, options)
+            .run_inner(store, prepared, profile, credentials, options, usage)
             .await;
         let mut progress = self.progress.lock().expect("progress lock");
         match &result {
@@ -670,6 +684,7 @@ impl Job {
         profile: Profile,
         credentials: Credentials,
         options: RunOptions,
+        mut fresh: Vec<Completion>,
     ) -> Result<Report, AnalyzeError> {
         let start = Instant::now();
         self.stage(Stage::Reading, 0);
@@ -785,7 +800,6 @@ impl Job {
             completed.push(result?);
         }
         completed.sort_by_key(|(index, _, _)| *index);
-        let mut fresh = Vec::new();
         let mut reused_chunks = 0;
         let mut summaries = Vec::new();
         for (_, completion, reused) in completed {

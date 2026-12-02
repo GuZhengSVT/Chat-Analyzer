@@ -18,6 +18,7 @@ import com.guzhengsvt.chatanalyzer.rust.RunHandle
 import com.guzhengsvt.chatanalyzer.rust.SourceHandle
 import java.io.File
 import java.nio.file.Files
+import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class Screen {
-    Home, Filter, Preview, Running, Report, History, Templates, Settings, Providers,
+    Home, Filter, Preview, Running, Report, History, Agent, Templates, Settings, Providers,
     SettingsAnalysis, SettingsAppearance, SettingsData, SettingsUsage,
 }
 
@@ -44,6 +45,12 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
     private var lastRequest: Pair<Profile, Options>? = null
     private var cancelOnStart = false
     private var task: kotlinx.coroutines.Job? = null
+    var quickRun by mutableStateOf(false)
+        private set
+    var agentTurns by mutableStateOf<List<AgentTurn>>(emptyList())
+        private set
+    var agentActive by mutableStateOf(false)
+        private set
     private var nativeTask: NativeImportTask? = null
 
     var screen by mutableStateOf(Screen.Home)
@@ -391,6 +398,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         lastRequest = request
         val extra = options.copy(retry = retry || (fromPreview && reusePrevious))
         cancelOnStart = false
+        quickRun = false
         progress = Progress("pending")
         screen = Screen.Running
         val job = try {
@@ -431,10 +439,92 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         }
     }
 
+    fun setChatPreferences(chat: Conversation, pinned: Boolean = chat.pinned, favorite: Boolean = chat.favorite) = work {
+        onIo { store.setChatPreferences(codec.encodeToString(chat.scope), pinned, favorite) }
+        updateLibrary(keepQuery = true)
+    }
+
+    fun summarizeFavorite(chat: Conversation) = work {
+        val profile = profiles.firstOrNull { it.id == selectedProfileId } ?: error("请先添加和选择模型")
+        cancelOnStart = false
+        quickRun = true
+        retryAvailable = false
+        progress = Progress("pending")
+        screen = Screen.Running
+        try {
+            val job = onIo {
+                store.quickSummary(
+                    codec.encodeToString(chat.scope),
+                    codec.encodeToString(networkProfile(profile)),
+                    codec.encodeToString(vault.read(profile.credentialId)),
+                )
+            }
+            report = codec.decodeFromString<Report>(awaitResult(job, updateProgress = true))
+            liveReportId = null
+            refresh()
+            screen = Screen.Report
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            progress = Progress(if (cancelOnStart) "cancelled" else "failed", error = failure.message)
+        }
+    }
+
+    fun askAgent(question: String) = work {
+        val profile = profiles.firstOrNull { it.id == selectedProfileId } ?: error("请先添加和选择模型")
+        val previous = agentTurns.lastOrNull { it.reply?.query != null }
+        val previousQuestion = agentTurns.lastOrNull { it.reply != null }?.question
+        val input = AgentInput(question, ZoneId.systemDefault().id, previous?.reply?.query, previousQuestion, previous?.reply?.text)
+        cancelOnStart = false
+        agentActive = true
+        agentTurns = agentTurns + AgentTurn(question)
+        try {
+            val job = onIo {
+                store.askAgent(
+                    codec.encodeToString(input),
+                    codec.encodeToString(networkProfile(profile)),
+                    codec.encodeToString(vault.read(profile.credentialId)),
+                )
+            }
+            val reply = codec.decodeFromString<AgentReply>(awaitResult(job, updateProgress = false))
+            agentTurns = agentTurns.dropLast(1) + AgentTurn(question, reply)
+            refresh()
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            agentTurns = agentTurns.dropLast(1) + AgentTurn(
+                question, error = if (cancelOnStart) "已取消查询" else failure.message ?: "查询失败",
+            )
+        } finally {
+            agentActive = false
+        }
+    }
+
+    fun clearAgent() {
+        if (!agentActive) agentTurns = emptyList()
+    }
+
+    private suspend fun awaitResult(job: RunHandle, updateProgress: Boolean): String {
+        running = job
+        if (cancelOnStart) job.cancel()
+        try {
+            while (true) {
+                if (updateProgress) progress = onIo { codec.decodeFromString(job.progress()) }
+                val result = onIo { job.result() }
+                if (result != null) return result
+                delay(180)
+            }
+        } finally {
+            running = null
+            job.destroy()
+        }
+    }
+
     fun cancel() { cancelOnStart = true; running?.cancel() }
 
     fun report(id: String) = work {
         report = onIo { codec.decodeFromString(store.loadReport(id)) }
+        quickRun = false
         screen = Screen.Report
     }
 
@@ -556,6 +646,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
                 message = "已删除 $count 条导入消息。"
             }
         }
+        clearAgent()
     }
 
     fun saveAlias(scope: Scope, sender: String?, name: String) = work {

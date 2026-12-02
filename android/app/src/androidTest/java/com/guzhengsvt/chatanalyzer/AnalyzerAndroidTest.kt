@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -17,6 +19,12 @@ import com.guzhengsvt.chatanalyzer.rust.Engine
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -40,7 +48,40 @@ class AnalyzerAndroidTest {
                         Engine(File(context.noBackupFilesDir, "chat_analyzer.sqlite3").absolutePath).use { it.saveChatFile(file.absolutePath, null) }
                     } finally { file.delete() }
                 }
-                base.evaluate()
+                if (description.methodName == "agentQueriesBothPlatformsAndSummarizesFavorite") {
+                    val test = InstrumentationRegistry.getInstrumentation()
+                    val url = InstrumentationRegistry.getArguments().getString("fixtureUrl")
+                    assumeTrue("Requires local fixture endpoint", !url.isNullOrBlank())
+                    val context = test.targetContext
+                    val db = File(context.noBackupFilesDir, "chat_analyzer.sqlite3")
+                    val profileId = "agent-instrumentation"
+                    val file = File.createTempFile("agent-fixture-", ".json", context.cacheDir)
+                    try {
+                        file.writeText(agentFixture())
+                        Engine(db.absolutePath).use {
+                            it.saveChatFile(file.absolutePath, null)
+                            it.saveProfile(codec.encodeToString(Profile(
+                                id = profileId, name = "Agent 测试模型", baseUrl = url!!, model = "android-agent-fixture",
+                                allowLanHttp = true, reasoningEffort = "medium",
+                            )))
+                        }
+                        Vault(context).write(profileId, Credential("fixture-key"))
+                        base.evaluate()
+                    } finally {
+                        file.delete()
+                        Vault(context).delete(profileId)
+                        Engine(db.absolutePath).use { engine ->
+                            codec.decodeFromString<List<Report>>(engine.history()).filter { it.model == "android-agent-fixture" }
+                                .forEach { engine.deleteReport(it.id) }
+                            engine.deleteProfile(profileId)
+                        }
+                        SQLiteDatabase.openDatabase(db.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use {
+                            it.execSQL("PRAGMA foreign_keys = ON")
+                            it.execSQL("DELETE FROM chat_preferences WHERE account='agent-instrumentation'")
+                            it.execSQL("DELETE FROM chat_accounts WHERE account='agent-instrumentation'")
+                        }
+                    }
+                } else base.evaluate()
             }
         }
     }
@@ -106,13 +147,68 @@ class AnalyzerAndroidTest {
         await("本地聊天库", partial = true)
         tap("使用当前数据")
         tap("群聊")
-        tap("测试版发布讨论")
+        tap("测试版发布讨论", partial = true)
         tap("修改群名称")
         compose.onNodeWithText("自定义群名称").assertIsDisplayed()
         compose.onNodeWithText("恢复原名").performClick()
         tap("群成员备注")
         compose.onNodeWithText("选择群成员").assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
+    }
+
+    @Test
+    fun agentQueriesBothPlatformsAndSummarizesFavorite() {
+        await("本地聊天库", partial = true)
+        tap("使用当前数据")
+        await("新建分析")
+        compose.onNodeWithText("展开其余", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("315寝室 · QQ").performScrollTo().performClick()
+        tap("置顶会话")
+        await("取消置顶")
+        tap("收藏群聊")
+        await("取消收藏")
+        tap("返回")
+        tap("总结")
+        await("收藏总结通过", partial = true)
+        tap("返回")
+        compose.onNodeWithText("Agent").performClick()
+        compose.onNodeWithText("询问聊天记录").performTextInput("315昨天聊了什么")
+        compose.onNodeWithText("发送").performClick()
+        try {
+            await("双平台昨天总结通过", partial = true)
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError(compose.onRoot().printToString(), error)
+        }
+        compose.onNodeWithText("微信 · 315宿舍群", substring = true).assertExists()
+        compose.onNodeWithText("QQ · 315寝室", substring = true).assertExists()
+    }
+
+    private fun agentFixture(): String {
+        val now = Instant.now().toEpochMilli()
+        val yesterday = LocalDate.now().minusDays(1).atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val accounts = JSONArray()
+        val rooms = JSONArray()
+        val messages = JSONArray()
+        for (platform in listOf("qq", "wechat")) {
+            accounts.put(JSONObject().put("platform", platform).put("id", "agent-instrumentation").put("name", "测试账号"))
+        }
+        val added = mutableSetOf<Pair<String, String>>()
+        fun add(platform: String, id: String, name: String, timestamp: Long, text: String) {
+            if (added.add(platform to id)) {
+                rooms.put(JSONObject().put("platform", platform).put("id", id).put("name", name)
+                    .put("kind", "group").put("account_id", "agent-instrumentation"))
+            }
+            messages.put(JSONObject().put("source", platform).put("id", "row-${messages.length()}")
+                .put("account_id", "agent-instrumentation").put("conversation_id", id)
+                .put("sender_id", "sample").put("sender_name", "测试群成员").put("timestamp_ms", timestamp)
+                .put("content", JSONObject().put("type", "text").put("text", text)))
+        }
+        add("qq", "qq315", "315寝室", now, "QQ快捷验证")
+        add("qq", "qq315", "315寝室", yesterday, "QQ昨天测试标记")
+        add("wechat", "wx315", "315宿舍群", yesterday, "微信昨天测试标记")
+        for (n in 1..7) add("qq", "other$n", "其他群 $n", now - (1_000_000L * n), "其他群测试标记")
+        return JSONObject().put("format_version", 1).put("accounts", accounts)
+            .put("conversations", rooms).put("messages", messages).toString()
     }
 
     @Test

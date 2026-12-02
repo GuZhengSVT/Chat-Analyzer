@@ -191,6 +191,9 @@ impl Snapshot {
                 platform: self.account.platform,
                 name,
                 kind,
+                latest_ms: None,
+                pinned: false,
+                favorite: false,
             });
         self.messages.push(message);
         Ok(())

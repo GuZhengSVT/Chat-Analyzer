@@ -25,6 +25,9 @@ internal data class Conversation(
     val platform: String,
     val name: String,
     val kind: String,
+    @SerialName("latest_ms") val latestMs: Long? = null,
+    val pinned: Boolean = false,
+    val favorite: Boolean = false,
 ) {
     val scope get() = Scope(platform, accountId, id)
 }
@@ -32,6 +35,7 @@ internal data class Conversation(
 @Serializable
 internal data class Member(
     val id: String, val name: String, val platform: String, @SerialName("account_id") val accountId: String,
+    @SerialName("latest_ms") val latestMs: Long = 0,
 ) {
     val scope get() = SenderScope(platform, accountId, id)
 }
@@ -156,6 +160,7 @@ internal data class Profile(
     @SerialName("credential_ref") val credentialRef: String? = null,
     val vision: Boolean = false,
     val reasoning: Boolean = false,
+    @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     val stream: Boolean = false,
     @SerialName("context_window") val contextWindow: Int = 16384,
     @SerialName("max_output_tokens") val maxOutputTokens: Int? = null,
@@ -195,3 +200,23 @@ internal fun platformLabel(platform: String) = when (platform) {
     "mock" -> "模拟"
     else -> platform
 }
+
+@Serializable
+internal data class AgentInput(
+    val question: String,
+    val timezone: String,
+    val previous: JsonObject?,
+    @SerialName("previous_question") val previousQuestion: String?,
+    @SerialName("previous_answer") val previousAnswer: String?,
+)
+
+@Serializable
+internal data class AgentReply(
+    val text: String,
+    val query: JsonObject?,
+    val conversations: List<String>,
+    val preview: Preview?,
+    val rows: List<Row>,
+)
+
+internal data class AgentTurn(val question: String, val reply: AgentReply? = null, val error: String? = null)
