@@ -1,7 +1,10 @@
 package com.guzhengsvt.chatanalyzer
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -66,8 +69,26 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AnalyzerApp(model: AnalyzerModel) {
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.importConversation(uri)
+    val context = LocalContext.current
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data ?: result.data?.clipData?.getItemAt(0)?.uri
+            if (uri?.scheme == ContentResolver.SCHEME_CONTENT) model.importConversation(uri)
+            else model.message = "文件选择器没有授予读取权限，请从可分享的文件位置重新选择。"
+        }
+    }
+    fun chooseChatFile() {
+        for (intent in chatFilePickerIntents(context.packageManager)) {
+            try {
+                import.launch(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+        }
+        model.message = "无法打开文件选择器。"
     }
     fun back() {
         model.navigate(when (model.screen) {
@@ -122,7 +143,7 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
             if (model.importing) TextButton(onClick = model::cancelImport) { Text("取消导入") }
             key(model.screen) {
                 when (model.screen) {
-                    Screen.Home -> Home(model) { import.launch(arrayOf("*/*")) }
+                    Screen.Home -> Home(model, ::chooseChatFile)
                     Screen.Filter -> Filter(model)
                     Screen.Preview -> PreviewScreen(model)
                     Screen.Running -> Running(model)
@@ -197,13 +218,17 @@ private fun <T> List<T>.toggle(item: T) = if (item in this) this - item else thi
 
 @Composable
 private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
+    var confirmNative by remember { mutableStateOf(false) }
     Page {
         val source = model.index?.status
         ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("开始聊天分析", style = MaterialTheme.typography.headlineSmall)
                 Text(source?.let { "${it.label} · ${it.messageCount} 条消息" } ?: "导入聊天记录，或使用内置模拟群聊体验筛选和预览。")
-                Button(onClick = onImport, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("导入 JSON 或 SQLite") }
+                Button(onClick = onImport, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("导入聊天文件") }
+                OutlinedButton(onClick = { confirmNative = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("读取本机 QQ / 微信原库")
+                }
                 OutlinedButton(onClick = model::mock, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("加载模拟数据") }
                 if (source != null) {
                     TextButton(onClick = { model.navigate(Screen.Filter) }, enabled = !model.busy) { Text("使用当前数据") }
@@ -211,8 +236,7 @@ private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
             }
         }
         Section("数据源兼容性")
-        Text("QQ NT、旧版 QQ 和微信原生数据库 · 未验证")
-        Text("可导入转换为 Chat Analyzer 格式的 QQ、微信聊天记录。", style = MaterialTheme.typography.bodySmall)
+        Text("支持 QQBackup 结构化 SQLite、微信明文 SQLite 快照和 Chat Analyzer 交换格式。", style = MaterialTheme.typography.bodySmall)
         if (source != null) {
             Section("快捷分析")
             Choices {
@@ -239,6 +263,33 @@ private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
             Section("最近分析")
             model.history.take(3).forEach { report -> ReportCard(report) { model.report(report.id) } }
         }
+    }
+    if (confirmNative) {
+        AlertDialog(
+            onDismissRequest = { confirmNative = false },
+            title = { Text("只读查找聊天原库") },
+            text = { Text("需要设备 Root 管理器授权。选择原库后在本机解密，最多载入最近 20,000 条记录。") },
+            confirmButton = {
+                TextButton(onClick = { confirmNative = false; model.findNative() }) { Text("查找原库") }
+            },
+            dismissButton = { TextButton(onClick = { confirmNative = false }) { Text("取消") } },
+        )
+    }
+    model.nativeChoices?.let { files ->
+        AlertDialog(
+            onDismissRequest = { model.nativeChoices = null },
+            title = { Text("选择要读取的原库") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    files.forEach { file ->
+                        TextButton(onClick = { model.importNative(file) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("${platformLabel(file.platform)} · ${formatTime(file.modifiedMs)} · ${file.size / 1024} KiB")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { model.nativeChoices = null }) { Text("取消") } },
+        )
     }
 }
 

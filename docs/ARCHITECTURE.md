@@ -6,9 +6,11 @@
 flowchart LR
     User[Android 用户] --> Compose[Jetpack Compose]
     Compose --> SAF[系统文件选择器]
+    Compose --> Root[授权的 Root 只读文件访问]
     Compose --> Vault[Android Keystore]
     Compose --> FFI[UniFFI]
     SAF --> FFI
+    Root --> FFI
     FFI --> Source[Rust 数据源]
     FFI --> Analysis[Rust 分析引擎]
     Source --> Analysis
@@ -20,7 +22,7 @@ flowchart LR
 | Rust crate | 职责 |
 | --- | --- |
 | analyzer-source | 平台、账号、会话、成员、消息、筛选、分页游标和数据源接口 |
-| analyzer-source-import | 模拟数据、JSON v1 校验和只读 SQLite 交换快照 |
+| analyzer-source-import | 模拟数据、JSON v1、SQLite 快照、本机原库 SQLCipher 与 QQ Protobuf 解析 |
 | analyzer-provider | Chat Completions / Responses 请求、模型列表、SSE、用量和接口错误 |
 | analyzer-media | 原图或缩略图读取、大小限制、JPEG 重编码和图片预览 |
 | analyzer-prompt | 内置提示词、固定变量替换和聊天数据边界 |
@@ -30,7 +32,9 @@ flowchart LR
 
 ## 数据源与消息身份
 
-系统文件选择器只授予用户所选文件的读取权限。Android 执行限量复制，Rust 解析后立即删除缓存副本。加载的原始记录驻留在本次应用会话，可在设置中卸载。导入文件上限为 48 MiB，消息筛选一次最多选取 20,000 条。导入适配器按时间建立内存索引并分页读取，原始大库的流式索引仍待引入真实数据适配器时实现。
+导入优先启动原生 Android DocumentsUI，缺少可用组件时依次尝试 MT 管理器和系统解析的选择器。应用使用文件选择器返回的 `content://` URI 读取所选文件。Android 执行限量复制，Rust 解析后立即删除缓存副本。加载的原始记录驻留在本次应用会话，可在设置中卸载。通过选择器导入的单文件上限为 48 MiB，消息筛选一次最多选取 20,000 条。
+
+本机原库入口经用户确认后，通过设备 Root 管理器的全局挂载命名空间取得只读访问。Kotlin 比较选中的库和 WAL 在复制前后的文件元数据，并将加密快照放入应用私有缓存。Rust 使用 SQLCipher 读取该缓存，排序临时数据和解码后的记录留在本次会话的内存中。原库和 WAL 各限 512 MiB，每次取最近 20,000 条记录。缓存随导入完成或取消清除。
 
 平台、账号、会话与消息 ID 共同确定消息身份。命中筛选的记录先取最近 N 条，再按 UTC 毫秒时间正序排列，时间相同按稳定键排序。增量游标按筛选范围保存，包含时间及稳定键，可在同一毫秒内区分消息。
 
@@ -44,4 +48,4 @@ Rust 通过 reqwest/rustls 保持 TLS 证书验证，禁用跨请求重定向。
 
 ## 保存与密钥
 
-应用 SQLite 位于 Android 私有的免备份目录。默认保存提供商设置、提示词、报告、用量和增量位置；文本快照由用户单独勾选。原图和聊天导入文件不进入持久存储。API Key 与附加请求头独立使用 Android Keystore AES-GCM 加密，模型配置文件只包含非凭证字段。源数据库中的文件、WAL、凭证、私有目录及客户端的写入均无需访问。
+应用 SQLite 位于 Android 私有的免备份目录。默认保存提供商设置、提示词、报告、用量和增量位置，文本快照由用户单独勾选。原图和聊天导入文件不进入持久存储。API Key 与附加请求头独立使用 Android Keystore AES-GCM 加密，模型配置文件只包含非凭证字段。原库识别只读取数据库、WAL 和匹配账号所需的标识，原库口令不进入持久存储。

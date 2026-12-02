@@ -1,5 +1,7 @@
 package com.guzhengsvt.chatanalyzer
 
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -11,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.guzhengsvt.chatanalyzer.rust.Engine
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -21,6 +24,27 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AnalyzerAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun prefersNativeAndroidDocumentPicker() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intents = chatFilePickerIntents(context.packageManager)
+        val first = intents.first()
+        assertTrue(first.component?.packageName in setOf("com.android.documentsui", "com.google.android.documentsui"))
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, first.action)
+        assertTrue(first.hasCategory(Intent.CATEGORY_OPENABLE))
+        assertEquals("*/*", first.type)
+        assertNull(intents.last().component)
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, intents.last().action)
+    }
+
+    @Test
+    fun confirmsBeforeLookingForNativeChatDatabases() {
+        tap("读取本机 QQ / 微信原库")
+        compose.onNodeWithText("只读查找聊天原库").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("导入聊天文件").assertIsDisplayed()
+    }
 
     @Test
     fun opensMockPreviewAndDisplaysImage() {
@@ -36,6 +60,44 @@ class AnalyzerAndroidTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText("消息图片").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("关闭").assertIsDisplayed().performClick()
         compose.onNodeWithText("ARM64 APK", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun importsQqAndWechatSnapshotsThroughUniFfi() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val wechat = listOf(
+            "CREATE TABLE message (msgSvrId INTEGER, type INTEGER, isSend INTEGER, createTime INTEGER, talker TEXT, content TEXT)",
+            "INSERT INTO message VALUES (41, 1, 0, 1790000000000, 'test', '微信导入验证')",
+        )
+        val qq = listOf(
+            "CREATE TABLE c2c_messages (msg_id INTEGER, timestamp INTEGER, direction INTEGER, sender_uid TEXT, sender_qq INTEGER, peer_uid TEXT, peer_qq INTEGER, msg_type INTEGER, text TEXT, content TEXT)",
+            "CREATE TABLE group_messages (msg_id INTEGER, timestamp INTEGER, direction INTEGER, sender_uid TEXT, sender_qq INTEGER, group_id TEXT, group_qq INTEGER, msg_type INTEGER, text TEXT, content TEXT)",
+            "INSERT INTO c2c_messages VALUES (41, 1790000000, 1, 'sender', 10001, 'test', 10002, 2, 'QQ导入验证', NULL)",
+        )
+        for ((platform, expected, sql) in listOf(
+            Triple("wechat", "微信导入验证", wechat), Triple("qq", "QQ导入验证", qq),
+        )) {
+            val directory = Files.createTempDirectory(context.cacheDir.toPath(), "format-test-").toFile()
+            val file = File(directory, "snapshot.db")
+            try {
+                SQLiteDatabase.openOrCreateDatabase(File(directory, "working.db"), null).use { db ->
+                    sql.forEach { db.execSQL(it) }
+                    db.execSQL("VACUUM INTO ?", arrayOf(file.absolutePath))
+                }
+                val original = file.readBytes()
+                withEngine { engine ->
+                    engine.importFile(file.absolutePath).use { source ->
+                        val index = codec.decodeFromString<SourceIndex>(source.index("[]"))
+                        assertEquals(platform, index.accounts.single().platform)
+                        source.prepare(codec.encodeToString(Query())).use { preview ->
+                            val row = codec.decodeFromString<List<Row>>(preview.page(0u)).single()
+                            assertEquals(expected, row.text)
+                        }
+                    }
+                }
+                assertArrayEquals(original, file.readBytes())
+            } finally { directory.deleteRecursively() }
+        }
     }
 
     @Test

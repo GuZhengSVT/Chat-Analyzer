@@ -1,6 +1,24 @@
 # Chat Analyzer 交换格式 v1
 
-将你获授权的聊天记录转为以下结构后，通过应用首页导入。QQ、微信原生数据库和客户端私有备份需要先用获授权的渠道取得可读记录，并根据实际样本完成转换。
+应用首页的「导入聊天文件」支持两种第三方 SQLite 快照和 Chat Analyzer 交换格式。本机 QQ 或微信加密原库通过独立的 Root 入口读取，已验证版本见 [兼容性清单](COMPATIBILITY.md)。客户端私有备份如能转换为下列格式，可从文件选择器导入。
+
+## 第三方 SQLite 快照
+
+| 来源 | 选择的文件 | 支持内容 |
+| --- | --- | --- |
+| QQBackup `nt_msg_db_util` | 从已解密数据库生成的 `nt_msg_export.db`，包含 `c2c_messages` 和 `group_messages` | 私聊、群聊、文本、发送者、时间、图片消息位置 |
+| `wechat-dump` 的 Android 明文数据库格式 | 已解密的 `EnMicroMsg.db` 快照，包含 `message`，可选 `rcontact` | 私聊、群聊、文本、成员、发送方向、常见系统通知、图片消息位置 |
+
+导入器只读识别结构。对于仅引用外置图片的记录，预览保留图片消息的位置。每个快照最多 48 MiB、10 万条消息，互相独立；同一字节内容的副本使用相同快照标识。
+
+QQBackup 默认使用 WAL。对**已导出的明文数据库文件**执行以下命令，生成包含 WAL 中已提交记录的独立文件，然后在应用中选取新文件。微信明文文件如果使用 WAL，也可用同一方法生成独立快照。
+
+```sh
+sqlite3 -readonly nt_msg_export.db "VACUUM INTO 'qq-for-analyzer.db'"
+```
+
+- [QQBackup 结构化导出定义](https://github.com/QQBackup/nt_msg_db_util/blob/4b9d436a8a39529b5f9f34234fe8400c16c7a5d7/msgdb/export_schema.py)
+- [wechat-dump Android 明文解析器](https://github.com/ppwwyyxx/wechat-dump/blob/be3009fbd24a26e4c9f4dfbd498f6e56ef4831e6/wechat/parser.py)
 
 ## JSON v1
 

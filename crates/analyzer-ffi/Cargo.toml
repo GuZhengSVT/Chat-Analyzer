@@ -19,12 +19,14 @@ required-features = ["bindgen"]
 [dependencies]
 analyzer-core.workspace = true
 analyzer-source.workspace = true
+analyzer-source-import.workspace = true
 analyzer-provider.workspace = true
 analyzer-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 uniffi.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

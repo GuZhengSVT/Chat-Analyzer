@@ -45,7 +45,7 @@ internal fun SettingsScreen(model: AnalyzerModel) {
             }
         }
         HorizontalDivider()
-        Text("Chat Analyzer 0.1.0", style = MaterialTheme.typography.bodySmall)
+        Text("Chat Analyzer 0.1.3", style = MaterialTheme.typography.bodySmall)
     }
 }
 

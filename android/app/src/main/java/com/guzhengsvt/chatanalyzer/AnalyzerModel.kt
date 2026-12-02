@@ -12,10 +12,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.guzhengsvt.chatanalyzer.rust.Engine
+import com.guzhengsvt.chatanalyzer.rust.NativeImportTask
 import com.guzhengsvt.chatanalyzer.rust.PreviewHandle
 import com.guzhengsvt.chatanalyzer.rust.RunHandle
 import com.guzhengsvt.chatanalyzer.rust.SourceHandle
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +38,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
     private var lastRequest: Pair<Profile, Options>? = null
     private var cancelOnStart = false
     private var task: kotlinx.coroutines.Job? = null
+    private var nativeTask: NativeImportTask? = null
 
     var screen by mutableStateOf(Screen.Home)
     var providerReturn by mutableStateOf(Screen.Settings)
@@ -45,6 +48,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         private set
     var importing by mutableStateOf(false)
         private set
+    var nativeChoices by mutableStateOf<List<NativeChatFile>?>(null)
     var message by mutableStateOf<String?>(null)
     var index by mutableStateOf<SourceIndex?>(null)
         private set
@@ -90,7 +94,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         work {
             engine = onIo {
                 val imports = File(app.cacheDir, "imports").apply { mkdirs() }
-                imports.listFiles()?.forEach { it.delete() }
+                imports.listFiles()?.forEach { it.deleteRecursively() }
                 Engine(File(app.noBackupFilesDir, "chat_analyzer.sqlite3").absolutePath)
             }
             refresh()
@@ -163,6 +167,37 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
 
     fun mock() = work { installSource(onIo { store.loadMock() }) }
 
+    fun findNative() = work {
+        val candidates = onIo { NativeChatFiles(app).list() }
+        if (candidates.isEmpty()) message = "没有找到具备离线解析条件的 QQ 或微信原库。"
+        else nativeChoices = candidates
+    }
+
+    fun importNative(file: NativeChatFile) = work {
+        nativeChoices = null
+        importing = true
+        NativeImportTask().use { control ->
+            nativeTask = control
+            try {
+                val imported = onIo {
+                    val root = File(app.cacheDir, "imports")
+                    val directory = Files.createTempDirectory(root.toPath(), "native-").toFile()
+                    try {
+                        val copy = File(directory, "source.db")
+                        NativeChatFiles(app).copySnapshot(file, copy)
+                        currentCoroutineContext().ensureActive()
+                        val handle = store.importNative(copy.absolutePath, file.platform, file.identity, control)
+                        try {
+                            currentCoroutineContext().ensureActive()
+                            handle
+                        } catch (error: CancellationException) { handle.destroy(); throw error }
+                    } finally { directory.deleteRecursively() }
+                }
+                installSource(imported)
+            } finally { nativeTask = null }
+        }
+    }
+
     fun importConversation(uri: Uri) = work {
         importing = true
         val imported = onIo {
@@ -192,6 +227,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
 
     fun cancelImport() {
         if (importing) {
+            nativeTask?.cancel()
             task?.cancel()
             message = "已取消导入"
         }
@@ -504,6 +540,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
     }
 
     override fun onCleared() {
+        nativeTask?.cancel()
         running?.cancel()
         source?.destroy()
         prepared?.destroy()

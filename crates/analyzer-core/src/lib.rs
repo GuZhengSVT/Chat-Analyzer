@@ -4,7 +4,7 @@ use analyzer_provider::{
     Completion, Credentials, ModelProvider, OpenAiProvider, Part, Profile, ProviderError, Usage,
 };
 use analyzer_source::*;
-use analyzer_source_import::ImportedSource;
+use analyzer_source_import::{ImportedSource, NativeImport, NativeKind};
 use analyzer_storage::{Collection, StorageError, Store};
 use chrono::{SecondsFormat, Utc};
 use futures_util::{StreamExt, stream};
@@ -111,6 +111,15 @@ impl Dataset {
 
     pub fn open(path: &Path) -> Result<Self, SourceError> {
         Ok(Self(Arc::new(ImportedSource::from_path(path)?)))
+    }
+
+    pub fn open_native(
+        path: &Path,
+        kind: NativeKind,
+        identity: &str,
+        task: &NativeImport,
+    ) -> Result<Self, SourceError> {
+        Ok(Self(Arc::new(task.load(kind, path, identity)?)))
     }
 
     pub fn index(&self, scopes: &[Scope]) -> SourceIndex {

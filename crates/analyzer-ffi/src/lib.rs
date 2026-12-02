@@ -1,6 +1,7 @@
 use analyzer_core::{Dataset, Job, Prepared, Report, RunOptions, Template};
 use analyzer_provider::{Credentials, ModelProvider, OpenAiProvider, Part, Profile};
 use analyzer_source::{Query, Scope};
+use analyzer_source_import::{NativeImport, NativeKind};
 use analyzer_storage::{Collection, Store};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -8,6 +9,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 use tokio::runtime::{Builder, Runtime};
+use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
@@ -82,6 +84,26 @@ impl Engine {
     pub fn import_file(&self, path: String) -> Result<Arc<SourceHandle>, AppError> {
         Ok(Arc::new(SourceHandle {
             dataset: Dataset::open(Path::new(&path)).map_err(fail)?,
+            store: self.store.clone(),
+        }))
+    }
+
+    pub fn import_native(
+        &self,
+        path: String,
+        platform: String,
+        identity: String,
+        task: Arc<NativeImportTask>,
+    ) -> Result<Arc<SourceHandle>, AppError> {
+        let identity = Zeroizing::new(identity);
+        let kind = match platform.as_str() {
+            "qq" => NativeKind::Qq,
+            "wechat" => NativeKind::Wechat,
+            _ => return Err(fail("未知的原库类型")),
+        };
+        Ok(Arc::new(SourceHandle {
+            dataset: Dataset::open_native(Path::new(&path), kind, &identity, &task.0)
+                .map_err(fail)?,
             store: self.store.clone(),
         }))
     }
@@ -211,6 +233,21 @@ impl Engine {
         self.store
             .put(Collection::Settings, &id, &value)
             .map_err(fail)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NativeImportTask(NativeImport);
+
+#[uniffi::export]
+impl NativeImportTask {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(NativeImport::default()))
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel();
     }
 }
 

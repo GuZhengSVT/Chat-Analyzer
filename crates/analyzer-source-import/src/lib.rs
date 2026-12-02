@@ -1,3 +1,8 @@
+mod native_db;
+mod sqlite_snapshots;
+
+pub use native_db::{NativeImport, NativeKind};
+
 use analyzer_source::*;
 use async_trait::async_trait;
 use rusqlite::{Connection, OpenFlags};
@@ -13,6 +18,7 @@ use std::{
 pub const IMPORT_LIMIT: u64 = 48 * 1024 * 1024;
 pub const EXCHANGE_APP_ID: i32 = 0x4348_414E;
 const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
+const QQ_HEADER: &[u8] = b"SQLite header 3\0";
 const MOCK: &[u8] = include_bytes!("../../../fixtures/mock/sample.json");
 
 #[derive(Deserialize)]
@@ -47,18 +53,33 @@ impl ImportedSource {
         {
             return Err(SourceError::Read("导入文件超过 48 MiB".into()));
         }
-        let mut header = [0; 16];
-        let length = file
-            .read(&mut header)
-            .map_err(|err| SourceError::Read(err.kind().to_string()))?;
-        if length == header.len() && header == SQLITE_HEADER {
-            return Self::from_sqlite(path);
+        let mut header = [0; 20];
+        let mut length = 0;
+        while length < header.len() {
+            let read = file
+                .read(&mut header[length..])
+                .map_err(|err| SourceError::Read(err.kind().to_string()))?;
+            if read == 0 {
+                break;
+            }
+            length += read;
+        }
+        if length >= 16 && header.starts_with(SQLITE_HEADER) {
+            return Self::from_sqlite(path, header[18] == 2 || header[19] == 2);
+        }
+        if length >= 16 && header.starts_with(QQ_HEADER) {
+            return Err(SourceError::Format(
+                "检测到 QQ NT 原生数据库。手机本机原库可使用首页的「读取本机 QQ / 微信原库」，也可选取 QQBackup 结构化 SQLite 导出文件".into(),
+            ));
         }
         let file = File::open(path).map_err(|err| SourceError::Read(err.kind().to_string()))?;
         Self::from_reader("JSON v1 导入", BufReader::new(file))
     }
 
-    fn from_sqlite(path: &Path) -> Result<Self, SourceError> {
+    fn from_sqlite(path: &Path, uses_wal: bool) -> Result<Self, SourceError> {
+        let path = path
+            .canonicalize()
+            .map_err(|_| SourceError::Read("找不到 SQLite 快照".into()))?;
         let parent = path.parent().unwrap_or(Path::new("."));
         let name = path
             .file_name()
@@ -68,14 +89,11 @@ impl ImportedSource {
             name.push(suffix);
             if parent.join(name).exists() {
                 return Err(SourceError::Format(
-                    "请先导出无 WAL 或日志的完整 SQLite 交换快照".into(),
+                    "请先导出不带 WAL 或日志的完整独立 SQLite 快照".into(),
                 ));
             }
         }
         // Immutable mode prevents SQLite from creating or updating journal/shared-memory files.
-        let path = path
-            .canonicalize()
-            .map_err(|_| SourceError::Read("找不到 SQLite 快照".into()))?;
         let mut uri = String::from("file:");
         for byte in path.as_os_str().as_encoded_bytes() {
             match byte {
@@ -96,10 +114,14 @@ impl ImportedSource {
         let app_id: i32 = db
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(|_| SourceError::Format("SQLite 文件损坏或仍加密".into()))?;
-        if app_id != EXCHANGE_APP_ID {
+        if uses_wal {
             return Err(SourceError::Format(
-                "当前 SQLite 仅支持 Chat Analyzer 交换格式，原生 QQ、微信结构尚未验证".into(),
+                "检测到 WAL 模式。请先从已导出的数据库生成完整独立快照，再导入该快照".into(),
             ));
+        }
+        if app_id != EXCHANGE_APP_ID {
+            let (label, exchange) = sqlite_snapshots::read(&db, &path)?;
+            return Self::from_exchange(label, exchange);
         }
         let bytes = db
             .query_row(
@@ -115,11 +137,15 @@ impl ImportedSource {
         let exchange: Exchange =
             serde_json::from_reader(reader.take(IMPORT_LIMIT + 1)).map_err(|err| {
                 SourceError::Format(format!(
-                    "需要 Chat Analyzer JSON v1 或规范 SQLite 交换快照（第 {} 行，第 {} 列）",
+                    "需选择 Chat Analyzer JSON v1 或支持的 SQLite 快照；本机加密库使用首页的原库读取入口（第 {} 行，第 {} 列）",
                     err.line(),
                     err.column()
                 ))
             })?;
+        Self::from_exchange(label, exchange)
+    }
+
+    fn from_exchange(label: &str, exchange: Exchange) -> Result<Self, SourceError> {
         if exchange.format_version != 1 {
             return Err(SourceError::Format("仅支持 format_version = 1".into()));
         }

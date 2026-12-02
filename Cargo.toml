@@ -21,7 +21,9 @@ chrono = { version = "0.4.42", default-features = false, features = ["clock", "s
 futures-util = "0.3.31"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "socks", "system-proxy"] }
-rusqlite = { version = "0.37.0", features = ["bundled"] }
+rusqlite = { version = "0.37.0", features = ["bundled-sqlcipher-vendored-openssl", "hooks"] }
+md-5 = "0.10.6"
+prost = "0.14.3"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = "1.0.145"
 sha2 = "0.10.9"
@@ -32,6 +34,7 @@ uniffi = "0.29.4"
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 wiremock = "0.6.5"
 tempfile = "3.23.0"
+zeroize = "1.8.2"
 
 [profile.release]
 lto = "thin"
