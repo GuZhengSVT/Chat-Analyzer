@@ -44,7 +44,7 @@ async fn imports_qqbackup_messages_and_leaves_the_snapshot_unchanged() {
     let messages = source.query(&group_query, None, 10).await.unwrap().messages;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].id, "10");
-    assert_eq!(messages[0].sender_name, "1002");
+    assert!(messages[0].sender_name.starts_with("未命名成员"));
     assert!(!messages[0].is_self);
     assert_eq!(messages[0].timestamp_ms, 1_790_000_001_000);
     assert!(

@@ -3,6 +3,8 @@ package com.guzhengsvt.chatanalyzer
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -19,11 +21,30 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 
 @RunWith(AndroidJUnit4::class)
 class AnalyzerAndroidTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0)
+    val seed = TestRule { base, description ->
+        object : Statement() {
+            override fun evaluate() {
+                if (description.methodName in setOf("opensLibraryPreviewAndDisplaysImage", "confirmsAndAnalyzesFromTheComposeFlow", "editsGroupDisplayNames")) {
+                    val test = InstrumentationRegistry.getInstrumentation()
+                    val context = test.targetContext
+                    val file = File.createTempFile("android-test-", ".json", context.cacheDir)
+                    try {
+                        test.context.assets.open("sample.json").use { input -> file.outputStream().use { input.copyTo(it) } }
+                        Engine(File(context.noBackupFilesDir, "chat_analyzer.sqlite3").absolutePath).use { it.saveChatFile(file.absolutePath, null) }
+                    } finally { file.delete() }
+                }
+                base.evaluate()
+            }
+        }
+    }
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
     fun prefersNativeAndroidDocumentPicker() {
@@ -39,18 +60,36 @@ class AnalyzerAndroidTest {
     }
 
     @Test
-    fun confirmsBeforeLookingForNativeChatDatabases() {
-        tap("读取本机 QQ / 微信原库")
-        compose.onNodeWithText("只读查找聊天原库").assertIsDisplayed()
-        compose.onNodeWithText("取消").performClick()
+    fun showsSecondLevelSettingsAndKeepsAutoImportOptIn() {
+        compose.onNodeWithText("加载模拟数据").assertDoesNotExist()
+        compose.onNodeWithText("模板").assertDoesNotExist()
+        compose.onNodeWithText("读取本机 QQ / 微信原库").assertIsDisplayed()
+        compose.onNodeWithText("使用当前数据").assertIsDisplayed()
         compose.onNodeWithText("导入聊天文件").assertIsDisplayed()
+        tap("设置")
+        tap("提示词模板")
+        compose.onNodeWithText("通用聊天总结").assertIsDisplayed()
+        tap("返回")
+        tap("导入与数据")
+        val auto = compose.onNodeWithText("启动时自动读取本机原库")
+        auto.assertIsOff().performClick()
+        tap("取消")
+        auto.assertIsOff().performClick()
+        compose.onNodeWithText("开启").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("启动时自动读取本机原库").fetchSemanticsNodes().size == 1 }
+        auto.assertIsOn().performClick()
+        tap("删除七天前的群聊消息")
+        compose.onNodeWithText("确认删除").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        tap("删除全部分析报告")
+        compose.onNodeWithText("确认删除").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
     }
 
     @Test
-    fun opensMockPreviewAndDisplaysImage() {
-        compose.onNodeWithText("加载模拟数据").assertIsDisplayed()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("加载模拟数据").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("加载模拟数据").performClick()
+    fun opensLibraryPreviewAndDisplaysImage() {
+        await("本地聊天库", partial = true)
+        tap("使用当前数据")
         compose.waitUntil(10_000) { compose.onAllNodesWithText("新建分析").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("图片").performScrollTo().performClick()
         compose.onNodeWithText("预览消息").performScrollTo().performClick()
@@ -60,6 +99,20 @@ class AnalyzerAndroidTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText("消息图片").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("关闭").assertIsDisplayed().performClick()
         compose.onNodeWithText("ARM64 APK", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun editsGroupDisplayNames() {
+        await("本地聊天库", partial = true)
+        tap("使用当前数据")
+        tap("群聊")
+        tap("测试版发布讨论")
+        tap("修改群名称")
+        compose.onNodeWithText("自定义群名称").assertIsDisplayed()
+        compose.onNodeWithText("恢复原名").performClick()
+        tap("群成员备注")
+        compose.onNodeWithText("选择群成员").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
     }
 
     @Test
@@ -147,6 +200,7 @@ class AnalyzerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         try {
             tap("设置")
+            tap("模型与分析")
             tap("模型提供商", partial = true)
             tap("添加模型配置")
             fill("配置名称", name)
@@ -159,8 +213,9 @@ class AnalyzerAndroidTest {
             tap("保存模型配置")
             await(name)
             tap("返回")
+            tap("返回")
             tap("首页")
-            tap("加载模拟数据")
+            tap("使用当前数据")
             await("新建分析")
             tap("图片")
             tap("预览消息")
@@ -188,7 +243,7 @@ class AnalyzerAndroidTest {
 
     private fun tap(text: String, partial: Boolean = false) {
         val node = compose.onNodeWithText(text, substring = partial)
-        if (text !in setOf("设置", "返回", "首页", "确认发送")) node.performScrollTo()
+        if (text !in setOf("设置", "返回", "首页", "确认发送", "取消")) node.performScrollTo()
         node.performClick()
     }
 

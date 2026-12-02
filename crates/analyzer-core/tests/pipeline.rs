@@ -153,7 +153,9 @@ async fn finishes_thousands_of_messages_and_reuses_chunks_after_an_interruption(
             if prompt.contains("长聊天记录的一部分") {
                 count.fetch_add(1, Ordering::SeqCst);
             }
-            if prompt.contains("综合分析") && !merge_failed.swap(true, Ordering::SeqCst) {
+            if prompt.contains("把分块要点合成一份简报")
+                && !merge_failed.swap(true, Ordering::SeqCst)
+            {
                 return ResponseTemplate::new(500);
             }
             success()
@@ -269,4 +271,49 @@ async fn cancels_in_flight_without_saving_history() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn default_report_uses_display_names_and_keeps_only_meant_summary_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"message":{"content":"**标注说明**：以下内容未独立核实。\n- 发布：群友决定先验证 APK（未独立核实）。"}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let prepared = Arc::new(
+        Dataset::mock()
+            .unwrap()
+            .prepare(Query::default(), &store)
+            .await
+            .unwrap(),
+    );
+    let report = Arc::new(Job::default())
+        .run(
+            &store,
+            prepared,
+            profile(&server.uri(), 8192),
+            Credentials::default(),
+            RunOptions {
+                template: analyzer_prompt::BUILT_INS[0].body.into(),
+                ..options()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.text, "- 发布：群友决定先验证 APK。");
+    let sent = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("3–5 条")
+    );
+    let input = body["messages"][1]["content"].as_array().unwrap();
+    let first: Value = serde_json::from_str(input[1]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(first["conversation"], "测试版发布讨论");
 }

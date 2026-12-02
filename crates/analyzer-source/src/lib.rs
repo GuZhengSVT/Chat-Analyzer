@@ -35,6 +35,12 @@ pub enum ConversationKind {
     Direct,
 }
 
+pub struct ChatData {
+    pub accounts: Vec<Account>,
+    pub conversations: Vec<Conversation>,
+    pub messages: Vec<Arc<Message>>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Conversation {
     pub id: String,
@@ -294,6 +300,47 @@ impl Query {
             && (self.scopes.is_empty() || self.scopes.contains(scope))
             && (self.kinds.is_empty() || self.kinds.contains(&kind))
     }
+
+    pub fn message_filter(&self) -> impl Fn(&Message, ConversationKind) -> bool + '_ {
+        let words = |values: &[String]| {
+            values
+                .iter()
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_lowercase())
+                .collect::<Vec<_>>()
+        };
+        let includes = words(&self.include_keywords);
+        let excludes = words(&self.exclude_keywords);
+        move |message, kind| {
+            if !self.matches_scope(&message.scope(), kind)
+                || (!self.sender_ids.is_empty() && !self.sender_ids.contains(&message.sender_id))
+                || (!self.senders.is_empty()
+                    && !self.senders.iter().any(|sender| {
+                        sender.platform == message.source
+                            && sender.account_id == message.account_id
+                            && sender.sender_id == message.sender_id
+                    }))
+                || (!self.include_self && message.is_self)
+                || !self.matching_content(&message.content)
+                || self
+                    .after
+                    .as_ref()
+                    .is_some_and(|after| message.order_key() <= after.order_key())
+            {
+                return false;
+            }
+            if includes.is_empty() && excludes.is_empty() {
+                return true;
+            }
+            let text = message
+                .text_parts()
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+            (includes.is_empty() || includes.iter().any(|term| text.contains(term)))
+                && !excludes.iter().any(|term| text.contains(term))
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -323,7 +370,7 @@ pub trait ChatSource: Send + Sync {
     fn detect(&self) -> SourceStatus;
     fn accounts(&self) -> &[Account];
     fn conversations(&self) -> &[Conversation];
-    fn members(&self, scopes: &[Scope]) -> Vec<Member>;
+    fn members(&self, scopes: &[Scope]) -> Result<Vec<Member>, SourceError>;
     async fn query(
         &self,
         query: &Query,

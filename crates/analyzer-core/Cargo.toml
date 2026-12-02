@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 analyzer-source.workspace = true
 analyzer-source-import.workspace = true
 analyzer-provider.workspace = true

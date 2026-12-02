@@ -3,6 +3,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{path::Path, sync::Mutex};
 use thiserror::Error;
 
+mod chats;
+pub use chats::ChatCatalog;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("无法访问 Chat Analyzer SQLite 存储")]
@@ -11,6 +14,8 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("Chat Analyzer 本地存储暂不可用")]
     Lock,
+    #[error("导入已取消")]
+    Cancelled,
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +59,7 @@ impl Store {
             );
             DELETE FROM analysis_chunks WHERE updated < unixepoch() - 2592000;
         ")?;
+        connection.execute_batch(chats::SCHEMA)?;
         Ok(Self(Mutex::new(connection)))
     }
 
@@ -140,6 +146,15 @@ impl Store {
         let db = self.0.lock().map_err(|_| StorageError::Lock)?;
         db.execute("DELETE FROM analysis_chunks", [])?;
         Ok(())
+    }
+
+    pub fn clear_reports(&self) -> Result<u64, StorageError> {
+        let mut db = self.0.lock().map_err(|_| StorageError::Lock)?;
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = transaction.execute("DELETE FROM analysis_results", [])?;
+        transaction.execute_batch("DELETE FROM sync_checkpoints; DELETE FROM analysis_chunks;")?;
+        transaction.commit()?;
+        Ok(removed as u64)
     }
 
     pub fn finish(

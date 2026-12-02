@@ -1,6 +1,6 @@
 # 数据源和 Android 兼容性
 
-最后检查于 2026-12-02。
+最后检查于 2026-12-03。
 
 ## 聊天数据源
 
@@ -29,6 +29,8 @@
 - [The-Aries 的 Android 微信离线解析工具](https://github.com/The-Aries/wechat-windows-to-mac/blob/a05b25c890be357c294eb6552ff0ff23c721df6a/tools/decrypt_android_enmicromsg.py)
 - [QQBackup 结构化导出](https://github.com/QQBackup/nt_msg_db_util/tree/4b9d436a8a39529b5f9f34234fe8400c16c7a5d7)
 - [wechat-dump](https://github.com/ppwwyyxx/wechat-dump/tree/be3009fbd24a26e4c9f4dfbd498f6e56ef4831e6)
+- [QQBackup 群资料表](https://github.com/QQBackup/QQDecrypt/blob/4cc0912c92dcb1edcc799127e56178c60a7b7cdc/docs/database/db_file_analysis/group_info/index.md)
+- [WeKit 微信群成员显示名字段](https://github.com/Ujhhgtg/WeKit/blob/b51532bf3427348af824d7d704e55081fac9ca55/app/src/main/java/dev/ujhhgtg/wekit/features/api/net/models/protobuf/ChatRoomDataProto.kt)
 
 ### 2026-12-02 真机只读定位
 
@@ -61,6 +63,10 @@
 | Release APK 0.1.2 文件选择器 | REDMI K80 Ultra，Android 17，HyperOS 4.0 | 无线原位升级，APK SHA-256 一致。点「导入聊天文件」打开 `com.google.android.documentsui` 的 `PickActivity`。同机已安装 MT 管理器，未触发备用路径 |
 | 0.1.2 真实 QQ 和微信数据 | 同一台 Android 17 真机 | 只读检查实际 `nt_msg.db` 和 `EnMicroMsg.db` 的文件头，分别为 QQ NT 自定义头和非标准 SQLite 头。共享存储未找到常见命名的聊天导出，`Download`、`Documents` 未找到可导入快照。尚未完成真实消息正文测试 |
 | 0.1.3 本机原库处理 | 同一台 Android 17 真机 | 无线升级签名包后，在 KernelSU 授权 Chat Analyzer，从应用内分别选择 QQ、微信真实原库。确认载入 20,000 和 19,999 条，各生成 500 条文本消息预览。与 APK 共用 Rust 解析器的 ARM64 检查程序另核对非空正文条数。临时加密缓存已清理 |
+| 0.1.4 群名和成员名 | 同一台 Android 17 真机，只读原库样本 | QQ 样本 22 个群中 21 个有名称，1,088 个群聊发言身份中 1,066 个有可用显示名。微信样本 19 个群均有名称，110 个发言身份中 109 个有显示名。其余位置使用不包含原始号码的显示占位，可在本地覆盖 |
+| 0.1.4 一键同步 | 同一台 Android 17 真机，ARM64 Release APK | 首页首次同步 40,097 条。重启后本地库仍为 40,097 条，再次同步新增 0 条，两次均无来源错误。「使用当前数据」生成 500 条真实文本消息预览 |
+| 0.1.4 原库增量逻辑 | 同一台 Android 17 真机，ARM64 检查程序 | 两份真实原库分别首次写入 20,000 和 19,999 条，按同一游标重读均新增 0 条，各输出 500 条文本预览。检查使用内存 SQLite，未删除用户应用数据 |
+| 0.1.4 聊天库与设置 | macOS Rust 和 Android 16 ARM64 模拟器 | SQLite 文件重开、重复导入、截止线清理、报告批量删除、模板入口、精简摘要通过测试。模拟器重启后确认自动同步开关生效。签名 APK 经系统文件选择器导入测试资料，重启后保留数据，并从设置清空该测试库 |
 | 性能指标 | 中端真机 | 冷启动、查询和 PSS 的规格目标待实测 |
 
 0.1.1 的真机导入测试使用 [SQLite 测试中的表结构](../crates/analyzer-source-import/tests/sqlite_snapshots.rs)，每份快照各放一条私聊和群聊文本。0.1.3 真机验收使用实际安装的聊天客户端原库及 WAL。复现时，在「读取本机 QQ / 微信原库」中选择目标库，进入「新建分析」后保持默认筛选，点「预览消息」。验收仅记录统计信息。

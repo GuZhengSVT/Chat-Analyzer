@@ -16,8 +16,8 @@ android {
         applicationId = "com.guzhengsvt.chatanalyzer"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         ndk { abiFilters.add("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -50,6 +50,7 @@ dependencies {
 }
 
 val workspaceDirectory = rootProject.layout.projectDirectory.dir("..")
+android.sourceSets.getByName("androidTest").assets.srcDir(workspaceDirectory.dir("fixtures/mock"))
 val rustSourceFiles = files(workspaceDirectory.file("Cargo.toml"), workspaceDirectory.file("Cargo.lock"),
     workspaceDirectory.file("rust-toolchain.toml"), workspaceDirectory.dir("crates"),
     workspaceDirectory.dir("assets"), workspaceDirectory.dir("fixtures/mock"),

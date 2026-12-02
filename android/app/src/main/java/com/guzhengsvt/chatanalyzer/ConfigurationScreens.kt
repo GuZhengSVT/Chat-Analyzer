@@ -15,24 +15,89 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 internal fun SettingsScreen(model: AnalyzerModel) {
     Page {
-        Section("模型和分析")
-        OutlinedButton(onClick = { model.openProviders(Screen.Settings) }) { Text("模型提供商（${model.profiles.size}）") }
-        Text("分块请求并发")
+        for ((screen, title) in listOf(
+            Screen.SettingsData to "导入与数据",
+            Screen.SettingsAnalysis to "模型与分析",
+            Screen.Templates to "提示词模板",
+            Screen.SettingsAppearance to "外观",
+            Screen.SettingsUsage to "模型用量",
+        )) {
+            OutlinedButton(onClick = { model.navigate(screen) }, modifier = Modifier.fillMaxWidth()) { Text(title) }
+        }
+        Text("Chat Analyzer 0.1.4", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+internal fun AnalysisSettings(model: AnalyzerModel) {
+    Page {
+        OutlinedButton(onClick = { model.openProviders(Screen.SettingsAnalysis) }) { Text("模型提供商（${model.profiles.size}）") }
+        Section("分块请求并发")
         Choices {
             for (number in 1..4) Choice(number.toString(), model.concurrency == number) { model.setting("concurrency", number.toString()) }
         }
-        Section("外观")
+    }
+}
+
+@Composable
+internal fun AppearanceSettings(model: AnalyzerModel) {
+    Page {
+        Section("主题")
         Choices {
             for ((key, label) in listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")) {
                 Choice(label, model.theme == key) { model.setting("theme", key) }
             }
         }
-        Section("隐私与缓存")
-        Text("导入文件只在读取时存入应用缓存。聊天内容仅在你确认后发送给所选模型。")
-        Text("API Key 和附加请求头存放在 Android Keystore 加密的凭证文件中。")
-        OutlinedButton(onClick = model::clearSource, enabled = model.index != null && !model.busy) { Text("卸载当前聊天数据") }
+    }
+}
+
+@Composable
+internal fun DataSettings(model: AnalyzerModel) {
+    var enableAuto by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<DeleteData?>(null) }
+    val actions = listOf(
+        DeleteData.OlderGroups to "删除七天前的群聊消息",
+        DeleteData.AllChats to "删除全部导入消息",
+        DeleteData.AllReports to "删除全部分析报告",
+    )
+    Page {
+        Toggle("启动时自动读取本机原库", model.autoSync, enabled = !model.busy) { checked ->
+            if (checked) enableAuto = true else model.setting("auto_import_native", "false")
+        }
+        Text("聊天消息以明文保存在本应用的私有 SQLite 数据库中。发送模型请求前会单独确认。")
+        for ((action, title) in actions) {
+            OutlinedButton(onClick = { pending = action }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text(title) }
+        }
         OutlinedButton(onClick = model::clearRetries, enabled = !model.busy) { Text("清理中间摘要") }
-        Section("用量")
+    }
+    if (enableAuto) {
+        AlertDialog(
+            onDismissRequest = { enableAuto = false },
+            title = { Text("启动时自动读取本机原库") },
+            text = { Text("每次启动应用时，通过已授权的 Root 会话读取本机匹配的 QQ 和微信原库，并增量导入。") },
+            confirmButton = { TextButton(onClick = { enableAuto = false; model.setting("auto_import_native", "true") }) { Text("开启") } },
+            dismissButton = { TextButton(onClick = { enableAuto = false }) { Text("取消") } },
+        )
+    }
+    pending?.let { action ->
+        val detail = when (action) {
+            DeleteData.OlderGroups -> "从应用聊天库删除七天前的群聊消息。随后同步将跳过这一批旧群聊消息。"
+            DeleteData.AllChats -> "从应用聊天库删除全部导入消息和自定义名称。下次同步可重新导入仍在原库中的消息。"
+            DeleteData.AllReports -> "删除本应用保存的全部分析报告、附带的文本快照和分析进度。"
+        }
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(actions.first { it.first == action }.second) },
+            text = { Text(detail) },
+            confirmButton = { TextButton(onClick = { pending = null; model.deleteData(action) }) { Text("确认删除") } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+internal fun UsageSettings(model: AnalyzerModel) {
+    Page {
         if (model.history.isEmpty()) Text("暂无模型用量")
         else {
             val records = model.history
@@ -44,8 +109,6 @@ internal fun SettingsScreen(model: AnalyzerModel) {
                 Text("已记录费用估算 $currency ${"%.4f".format(java.util.Locale.ROOT, group.sumOf { it.cost ?: 0.0 })}")
             }
         }
-        HorizontalDivider()
-        Text("Chat Analyzer 0.1.3", style = MaterialTheme.typography.bodySmall)
     }
 }
 

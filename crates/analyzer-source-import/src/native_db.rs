@@ -41,20 +41,80 @@ impl NativeImport {
         Ok(())
     }
 
-    /// Reads a staged, encrypted snapshot. Only this private staging directory may get SQLite sidecars.
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn account(kind: NativeKind, identity: &str) -> (Platform, String) {
+        let platform = match kind {
+            NativeKind::Qq => Platform::Qq,
+            NativeKind::Wechat => Platform::Wechat,
+        };
+        (
+            platform,
+            format!("native-{:x}", Sha256::digest(identity.as_bytes())),
+        )
+    }
+
     pub fn load(
         &self,
         kind: NativeKind,
         path: &Path,
         identity: &str,
     ) -> Result<ImportedSource, SourceError> {
+        self.load_since(kind, path, identity, None)
+    }
+
+    pub fn load_since(
+        &self,
+        kind: NativeKind,
+        path: &Path,
+        identity: &str,
+        since_ms: Option<i64>,
+    ) -> Result<ImportedSource, SourceError> {
+        let (platform, account) = Self::account(kind, identity);
+        let (db, workspace) = self.open_snapshot(kind, path, identity)?;
+        let mut names = sqlite_snapshots::QqNames::default();
+        if matches!(kind, NativeKind::Qq) {
+            for name in ["group_info.db", "profile_info.db"] {
+                let companion = path.with_file_name(name);
+                if !companion.is_file() {
+                    continue;
+                }
+                if let Ok((metadata, cache)) = self.open_snapshot(kind, &companion, identity) {
+                    let _ = names.read(&metadata);
+                    drop(metadata);
+                    drop(cache);
+                }
+                self.check()?;
+            }
+        }
+        let label = match kind {
+            NativeKind::Qq => "QQ NT 原库",
+            NativeKind::Wechat => "微信 Android 原库",
+        };
+        let exchange =
+            sqlite_snapshots::read_native(&db, platform, account, self, identity, since_ms, &names);
+        self.check()?;
+        drop(db);
+        drop(workspace);
+        ImportedSource::from_exchange(label, exchange?)
+    }
+
+    /// The input is already in the application's private staging directory.
+    fn open_snapshot(
+        &self,
+        kind: NativeKind,
+        path: &Path,
+        identity: &str,
+    ) -> Result<(Connection, Option<tempfile::TempDir>), SourceError> {
         self.check()?;
         let directory = path.parent().ok_or_else(invalid_snapshot)?;
         let file = File::open(path).map_err(io_error)?;
         let file_size = file.metadata().map_err(io_error)?.len();
-        let (prefix, page, platform, label) = match kind {
-            NativeKind::Qq => (QQ_PREFIX as u64, QQ_PAGE, Platform::Qq, "QQ NT 原库"),
-            NativeKind::Wechat => (0, WECHAT_PAGE, Platform::Wechat, "微信 Android 原库"),
+        let (prefix, page) = match kind {
+            NativeKind::Qq => (QQ_PREFIX as u64, QQ_PAGE),
+            NativeKind::Wechat => (0, WECHAT_PAGE),
         };
         if file_size > MAX_NATIVE_BYTES || file_size <= prefix || (file_size - prefix) % page != 0 {
             return Err(invalid_snapshot());
@@ -91,12 +151,7 @@ impl NativeImport {
         self.check()?;
         let cancelled = self.0.clone();
         db.progress_handler(1024, Some(move || cancelled.load(Ordering::Relaxed)));
-        let account = format!("native-{:x}", Sha256::digest(identity.as_bytes()));
-        let exchange = sqlite_snapshots::read_native(&db, platform, account, self, identity);
-        self.check()?;
-        drop(db);
-        drop(workspace);
-        ImportedSource::from_exchange(label, exchange?)
+        Ok((db, workspace))
     }
 
     fn copy_exact(&self, reader: &mut File, path: &Path, expected: u64) -> Result<(), SourceError> {

@@ -28,11 +28,11 @@ if [[ -n "${CHAT_ANALYZER_SIGNING_STORE:-}" ]]; then
     : "${CHAT_ANALYZER_SIGNING_ALIAS:?Set the release signing alias.}"
     : "${CHAT_ANALYZER_SIGNING_STORE_PASSWORD:?Set the release keystore password.}"
     : "${CHAT_ANALYZER_SIGNING_KEY_PASSWORD:?Set the release key password.}"
-    output="$output_dir/Chat-Analyzer-0.1.3-arm64.apk"
+    output="$output_dir/Chat-Analyzer-0.1.4-arm64.apk"
 else
     if [[ "${CHAT_ANALYZER_LOCAL_SIGNING:-}" != 1 ]]; then
-        cp "$unsigned" "$output_dir/Chat-Analyzer-0.1.3-arm64-unsigned.apk"
-        echo "$output_dir/Chat-Analyzer-0.1.3-arm64-unsigned.apk"
+        cp "$unsigned" "$output_dir/Chat-Analyzer-0.1.4-arm64-unsigned.apk"
+        echo "$output_dir/Chat-Analyzer-0.1.4-arm64-unsigned.apk"
         exit
     fi
     export CHAT_ANALYZER_SIGNING_STORE="$root/.local/signing/preview.p12"
@@ -47,7 +47,7 @@ else
             -storepass:env CHAT_ANALYZER_SIGNING_STORE_PASSWORD -keypass:env CHAT_ANALYZER_SIGNING_KEY_PASSWORD \
             -dname "CN=Chat Analyzer Local Preview" -keyalg RSA -keysize 2048 -validity 3650 )
     fi
-    output="$output_dir/Chat-Analyzer-0.1.3-arm64-preview.apk"
+    output="$output_dir/Chat-Analyzer-0.1.4-arm64-preview.apk"
 fi
 
 temporary=$(mktemp -d "$output_dir/.signing.XXXXXX")

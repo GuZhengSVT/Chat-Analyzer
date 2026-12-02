@@ -1,5 +1,5 @@
 use analyzer_media::prepare as prepare_image;
-use analyzer_prompt::{BUILT_INS, DATA_BOUNDARY, render};
+use analyzer_prompt::{BRIEF_STYLE, BUILT_INS, DATA_BOUNDARY, render, trim_boilerplate};
 use analyzer_provider::{
     Completion, Credentials, ModelProvider, OpenAiProvider, Part, Profile, ProviderError, Usage,
 };
@@ -20,13 +20,16 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod library;
+use library::Library;
+
 const IMAGE_TOKENS: u32 = 1600;
 const MAX_IMAGES: usize = 20;
 const PREVIEW_LIMIT: usize = 40;
 const JOB_TEXT_LIMIT: usize = 48 * 1024;
-const CHUNK_GUIDANCE: &str = "这是长聊天记录的一部分。生成可用于后续综合的详细摘要，保留时间、发言人、事实、链接及消息编号。";
-const MERGE_GUIDANCE: &str =
-    "根据按时间排列的中间摘要综合分析。优先引用消息编号，合并相同编号的重复信息。";
+const CHUNK_GUIDANCE: &str =
+    "这是长聊天记录的一部分。为后续合并提取少量有价值的话题、决定和待办，每项用一句。";
+const MERGE_GUIDANCE: &str = "把分块要点合成一份简报。去重后只保留最重要的信息，每项只出现一次。";
 
 #[derive(Debug, Error)]
 pub enum AnalyzeError {
@@ -105,6 +108,10 @@ impl SavedCheckpoint {
 pub struct Dataset(Arc<dyn ChatSource>);
 
 impl Dataset {
+    pub fn library(store: Arc<Store>) -> Result<Self, StorageError> {
+        Ok(Self(Arc::new(Library::new(store)?)))
+    }
+
     pub fn mock() -> Result<Self, SourceError> {
         Ok(Self(Arc::new(ImportedSource::mock()?)))
     }
@@ -122,13 +129,13 @@ impl Dataset {
         Ok(Self(Arc::new(task.load(kind, path, identity)?)))
     }
 
-    pub fn index(&self, scopes: &[Scope]) -> SourceIndex {
-        SourceIndex {
+    pub fn index(&self, scopes: &[Scope]) -> Result<SourceIndex, SourceError> {
+        Ok(SourceIndex {
             status: self.0.detect(),
             accounts: self.0.accounts().to_vec(),
             conversations: self.0.conversations().to_vec(),
-            members: self.0.members(scopes),
-        }
+            members: self.0.members(scopes)?,
+        })
     }
 
     pub async fn prepare(&self, mut query: Query, store: &Store) -> Result<Prepared, AnalyzeError> {
@@ -159,19 +166,27 @@ impl Dataset {
             return Err(AnalyzeError::Input("没有符合条件的消息"));
         }
         messages.reverse();
-        let mut images_seen = HashSet::new();
-        let entries = messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| self.entry(index, message, &query, &mut images_seen))
-            .collect::<Vec<_>>();
-        let image_count = entries.iter().map(Entry::image_count).sum::<usize>();
         let names: BTreeMap<_, _> = self
             .0
             .conversations()
             .iter()
             .map(|item| (item.scope(), item.name.as_str()))
             .collect();
+        let mut images_seen = HashSet::new();
+        let entries = messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                self.entry(
+                    index,
+                    message,
+                    names.get(&message.scope()).copied().unwrap_or("聊天"),
+                    &query,
+                    &mut images_seen,
+                )
+            })
+            .collect::<Vec<_>>();
+        let image_count = entries.iter().map(Entry::image_count).sum::<usize>();
         let participant_count = messages
             .iter()
             .map(|item| (item.source, &item.account_id, &item.sender_id))
@@ -213,11 +228,19 @@ impl Dataset {
             ("participant_count", info.participant_count.to_string()),
             (
                 "selected_members",
-                query
-                    .sender_ids
+                messages
                     .iter()
-                    .chain(query.senders.iter().map(|sender| &sender.sender_id))
-                    .cloned()
+                    .filter(|message| {
+                        query.sender_ids.contains(&message.sender_id)
+                            || query.senders.iter().any(|person| {
+                                person.platform == message.source
+                                    && person.account_id == message.account_id
+                                    && person.sender_id == message.sender_id
+                            })
+                    })
+                    .map(|message| message.sender_name.as_str())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
                     .collect::<Vec<_>>()
                     .join("、"),
             ),
@@ -240,6 +263,7 @@ impl Dataset {
         &self,
         index: usize,
         message: &Message,
+        conversation_name: &str,
         query: &Query,
         seen: &mut HashSet<[u8; 32]>,
     ) -> Entry {
@@ -296,6 +320,7 @@ impl Dataset {
             reference: format!("M{:05}", index + 1),
             message_id: message.id.clone(),
             sender: message.sender_name.clone(),
+            conversation_name: conversation_name.to_owned(),
             timestamp_ms: message.timestamp_ms,
             scope: message.scope(),
             reply_to: message.reply_to.clone(),
@@ -363,6 +388,7 @@ struct Entry {
     reference: String,
     message_id: String,
     sender: String,
+    conversation_name: String,
     timestamp_ms: i64,
     scope: Scope,
     reply_to: Option<String>,
@@ -676,6 +702,13 @@ impl Job {
             "{DATA_BOUNDARY}\n\n{}",
             render(&options.template, &variables)
         );
+        let brief = BUILT_INS
+            .iter()
+            .any(|template| template.body.trim() == options.template.trim());
+        if brief {
+            prompt.push('\n');
+            prompt.push_str(BRIEF_STYLE);
+        }
         if !options.instruction.trim().is_empty()
             && !options.template.contains("{{user_instruction}}")
         {
@@ -806,6 +839,7 @@ impl Job {
             summaries.pop().ok_or(AnalyzeError::Input("分析结果为空"))?
         };
         self.check()?;
+        let text = if brief { trim_boilerplate(&text) } else { text };
         let usage = total_usage(&fresh);
         let report = Report {
             id: Uuid::new_v4().to_string(),
@@ -860,6 +894,7 @@ fn fingerprint(
     hash.update([u8::from(skip)]);
     for entry in &data.entries {
         hash.update(serde_json::to_vec(&entry.row()).expect("message JSON"));
+        hash.update(Sha256::digest(entry.conversation_name.as_bytes()));
         for part in &entry.parts {
             match part {
                 EntryPart::Text(text) => {
@@ -945,7 +980,7 @@ fn to_parts(
         }
         result.push(Part::Text(serde_json::json!({
             "reference":entry.reference,"message_id":entry.message_id,"sender":entry.sender,
-            "time":iso(entry.timestamp_ms),"conversation":entry.scope.conversation_id,"platform":entry.scope.platform.label(),
+            "time":iso(entry.timestamp_ms),"conversation":entry.conversation_name,"platform":entry.scope.platform.label(),
             "reply_to":entry.reply_to
         }).to_string()));
         for part in &entry.parts {

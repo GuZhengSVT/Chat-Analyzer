@@ -43,6 +43,14 @@ impl ImportedSource {
         Self::from_reader("内置模拟群聊", MOCK)
     }
 
+    pub fn into_data(self) -> ChatData {
+        ChatData {
+            accounts: self.accounts,
+            conversations: self.conversations,
+            messages: self.messages,
+        }
+    }
+
     pub fn from_path(path: &Path) -> Result<Self, SourceError> {
         let mut file = File::open(path).map_err(|err| SourceError::Read(err.kind().to_string()))?;
         if file
@@ -228,14 +236,14 @@ impl ChatSource for ImportedSource {
         &self.conversations
     }
 
-    fn members(&self, scopes: &[Scope]) -> Vec<Member> {
-        unique_members(
+    fn members(&self, scopes: &[Scope]) -> Result<Vec<Member>, SourceError> {
+        Ok(unique_members(
             self.messages
                 .iter()
                 .rev()
                 .filter(|message| scopes.is_empty() || scopes.contains(&message.scope()))
                 .cloned(),
-        )
+        ))
     }
 
     async fn query(
@@ -245,18 +253,7 @@ impl ChatSource for ImportedSource {
         page_size: usize,
     ) -> Result<MessagePage, SourceError> {
         query.validate()?;
-        let includes: Vec<_> = query
-            .include_keywords
-            .iter()
-            .map(|value| value.to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let excludes: Vec<_> = query
-            .exclude_keywords
-            .iter()
-            .map(|value| value.to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let matches = query.message_filter();
         let lower = query.start_time_ms.map_or(0, |start| {
             self.messages
                 .partition_point(|message| message.timestamp_ms < start)
@@ -278,37 +275,7 @@ impl ChatSource for ImportedSource {
             .unwrap_or_default()
             .iter()
             .rev()
-            .filter(|message| {
-                let scope = message.scope();
-                if !query.matches_scope(&scope, self.group_kinds[&scope])
-                    || (!query.sender_ids.is_empty()
-                        && !query.sender_ids.contains(&message.sender_id))
-                    || (!query.senders.is_empty()
-                        && !query.senders.iter().any(|sender| {
-                            sender.platform == message.source
-                                && sender.account_id == message.account_id
-                                && sender.sender_id == message.sender_id
-                        }))
-                    || (!query.include_self && message.is_self)
-                    || !query.matching_content(&message.content)
-                    || query
-                        .after
-                        .as_ref()
-                        .is_some_and(|after| message.order_key() <= after.order_key())
-                {
-                    return false;
-                }
-                if includes.is_empty() && excludes.is_empty() {
-                    return true;
-                }
-                let text = message
-                    .text_parts()
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .to_lowercase();
-                (includes.is_empty() || includes.iter().any(|term| text.contains(term)))
-                    && !excludes.iter().any(|term| text.contains(term))
-            })
+            .filter(|message| matches(message, self.group_kinds[&message.scope()]))
             .take(limit + 1)
             .cloned()
             .collect::<Vec<_>>();

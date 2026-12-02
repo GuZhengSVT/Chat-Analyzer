@@ -21,13 +21,19 @@ import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class Screen { Home, Filter, Preview, Running, Report, History, Templates, Settings, Providers }
+internal enum class Screen {
+    Home, Filter, Preview, Running, Report, History, Templates, Settings, Providers,
+    SettingsAnalysis, SettingsAppearance, SettingsData, SettingsUsage,
+}
+
+internal enum class DeleteData { OlderGroups, AllChats, AllReports }
 
 internal class AnalyzerModel(private val app: Application) : AndroidViewModel(app) {
     private val vault = Vault(app)
@@ -89,6 +95,8 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         private set
     var theme by mutableStateOf("system")
         private set
+    var autoSync by mutableStateOf(false)
+        private set
 
     init {
         work {
@@ -101,6 +109,9 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
             onIo { vault.retain(profiles.map { it.credentialId }.toSet()) }
             theme = onIo { store.getSetting("theme") } ?: "system"
             concurrency = onIo { store.getSetting("concurrency")?.toIntOrNull() } ?: 2
+            autoSync = onIo { store.getSetting("auto_import_native") == "true" }
+            updateLibrary()
+            if (autoSync) syncNativeSources(inform = false)
         }
     }
 
@@ -145,84 +156,111 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         navigate(Screen.Providers)
     }
 
-    private suspend fun installSource(handle: SourceHandle) {
-        val catalog = try { onIo { codec.decodeFromString<SourceIndex>(handle.index("[]")) } }
-        catch (error: Exception) { handle.destroy(); throw error }
+    private suspend fun updateLibrary(openFilter: Boolean = false, keepQuery: Boolean = false) {
+        val (handle, catalog) = onIo {
+            val current = store.chatLibrary()
+            try {
+                val data = codec.decodeFromString<SourceIndex>(current.index(if (keepQuery) codec.encodeToString(query.scopes) else "[]"))
+                current to data
+            } catch (failure: Exception) { current.destroy(); throw failure }
+        }
         source?.destroy()
         prepared?.destroy()
-        source = handle
+        val available = catalog.status.messageCount > 0
+        source = if (available) handle else null
+        if (!available) handle.destroy()
         prepared = null
         liveReportId = null
+        lastRequest = null
         preview = null
         priorReport = null
         mergePrevious = false
         rows = emptyList()
-        index = catalog
+        index = catalog.takeIf { available }
         members = catalog.members
-        query = Query()
+        if (!keepQuery || !available) query = Query()
         retryAvailable = false
-        lastRequest = null
-        screen = Screen.Filter
+        if (openFilter && available) screen = Screen.Filter
     }
 
-    fun mock() = work { installSource(onIo { store.loadMock() }) }
+    fun syncNative() = work { syncNativeSources(inform = true) }
 
-    fun findNative() = work {
-        val candidates = onIo { NativeChatFiles(app).list() }
-        if (candidates.isEmpty()) message = "没有找到具备离线解析条件的 QQ 或微信原库。"
-        else nativeChoices = candidates
-    }
-
-    fun importNative(file: NativeChatFile) = work {
-        nativeChoices = null
+    private suspend fun syncNativeSources(inform: Boolean) {
         importing = true
+        val files = NativeChatFiles(app)
+        var count = 0uL
+        var successes = 0
+        val failures = mutableSetOf<String>()
         NativeImportTask().use { control ->
             nativeTask = control
             try {
-                val imported = onIo {
-                    val root = File(app.cacheDir, "imports")
-                    val directory = Files.createTempDirectory(root.toPath(), "native-").toFile()
-                    try {
-                        val copy = File(directory, "source.db")
-                        NativeChatFiles(app).copySnapshot(file, copy)
-                        currentCoroutineContext().ensureActive()
-                        val handle = store.importNative(copy.absolutePath, file.platform, file.identity, control)
-                        try {
-                            currentCoroutineContext().ensureActive()
-                            handle
-                        } catch (error: CancellationException) { handle.destroy(); throw error }
-                    } finally { directory.deleteRecursively() }
+                val candidates = onIo { files.list() }
+                if (candidates.isEmpty()) {
+                    message = "没有找到可读取的 QQ 或微信原库。"
+                    return
                 }
-                installSource(imported)
-            } finally { nativeTask = null }
+                for (file in candidates) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        count += onIo {
+                            val root = File(app.cacheDir, "imports")
+                            val directory = Files.createTempDirectory(root.toPath(), "native-").toFile()
+                            try {
+                                val copy = File(directory, "source.db")
+                                files.copySnapshot(file, copy)
+                                currentCoroutineContext().ensureActive()
+                                store.syncNative(copy.absolutePath, file.platform, file.identity, control)
+                            } finally { directory.deleteRecursively() }
+                        }
+                        successes++
+                    } catch (failure: CancellationException) { throw failure }
+                    catch (failure: Exception) { failures += "${platformLabel(file.platform)}：${failure.message ?: "无法读取"}" }
+                }
+                if (failures.isNotEmpty()) message = "新增 $count 条。\n${failures.joinToString("\n")}"
+                else if (inform || count > 0uL) message = if (count == 0uL) "没有新增消息。" else "已导入 $count 条新消息。"
+            } finally {
+                nativeTask = null
+                if (successes > 0 || control.isCancelled()) {
+                    withContext(NonCancellable) { updateLibrary() }
+                }
+            }
         }
     }
 
     fun importConversation(uri: Uri) = work {
         importing = true
-        val imported = onIo {
-            val cache = File.createTempFile("source-", ".import", File(app.cacheDir, "imports"))
+        NativeImportTask().use { control ->
+            nativeTask = control
             try {
-                val input = app.contentResolver.openInputStream(uri) ?: error("无法打开选定文件")
-                input.use { stream ->
-                    cache.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var size = 0L
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = stream.read(buffer)
-                            if (read == -1) break
-                            size += read
-                            check(size <= 48L * 1024 * 1024) { "导入文件超过 48 MiB" }
-                            output.write(buffer, 0, read)
+                val count = onIo {
+                    val cache = File.createTempFile("source-", ".import", File(app.cacheDir, "imports"))
+                    try {
+                        val input = app.contentResolver.openInputStream(uri) ?: error("无法打开选定文件")
+                        input.use { stream ->
+                            cache.outputStream().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                var size = 0L
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = stream.read(buffer)
+                                    if (read == -1) break
+                                    size += read
+                                    check(size <= 48L * 1024 * 1024) { "导入文件超过 48 MiB" }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
                         }
-                    }
+                        currentCoroutineContext().ensureActive()
+                        store.saveChatFile(cache.absolutePath, control)
+                    } finally { cache.delete() }
                 }
-                currentCoroutineContext().ensureActive()
-                store.importFile(cache.absolutePath)
-            } finally { cache.delete() }
+                updateLibrary(openFilter = true)
+                if (count == 0uL) message = "没有新增消息。"
+            } finally {
+                nativeTask = null
+                if (control.isCancelled()) withContext(NonCancellable) { updateLibrary() }
+            }
         }
-        installSource(imported)
     }
 
     fun cancelImport() {
@@ -236,6 +274,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
     fun updateScope(next: Query) {
         query = next
         val handle = source ?: return
+        members = emptyList()
         viewModelScope.launch {
             try {
                 val catalog = index ?: return@launch
@@ -489,6 +528,7 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         when (id) {
             "theme" -> theme = value
             "concurrency" -> concurrency = value.toInt()
+            "auto_import_native" -> autoSync = value == "true"
         }
     }
 
@@ -498,19 +538,29 @@ internal class AnalyzerModel(private val app: Application) : AndroidViewModel(ap
         message = "已清理未完成的中间摘要"
     }
 
-    fun clearSource() {
-        if (busy) return
-        source?.destroy()
-        prepared?.destroy()
-        source = null
-        prepared = null
-        preview = null
-        priorReport = null
-        mergePrevious = false
-        liveReportId = null
-        index = null
-        rows = emptyList()
-        members = emptyList()
+    fun deleteData(selection: DeleteData) = work {
+        when (selection) {
+            DeleteData.AllReports -> {
+                val count = onIo { store.clearReports() }
+                report = null
+                liveReportId = null
+                priorReport = null
+                lastRequest = null
+                refresh()
+                message = "已删除 $count 份分析报告。"
+            }
+            DeleteData.OlderGroups, DeleteData.AllChats -> {
+                val days = if (selection == DeleteData.OlderGroups) 7u else null
+                val count = onIo { store.deleteChats(days) }
+                updateLibrary()
+                message = "已删除 $count 条导入消息。"
+            }
+        }
+    }
+
+    fun saveAlias(scope: Scope, sender: String?, name: String) = work {
+        onIo { store.renameChat(codec.encodeToString(scope), sender, name) }
+        updateLibrary(keepQuery = true)
     }
 
     fun export(uri: Uri, data: String) = work {

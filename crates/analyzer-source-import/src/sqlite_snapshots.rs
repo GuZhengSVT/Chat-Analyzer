@@ -48,7 +48,7 @@ pub(super) fn read(db: &Connection, path: &Path) -> Result<(&'static str, Exchan
     }
     if wechat {
         let mut snapshot = Snapshot::open(path, Platform::Wechat)?;
-        read_wechat(db, &mut snapshot, None)?;
+        read_wechat(db, &mut snapshot, None, None)?;
         return Ok(("微信明文 SQLite 快照", snapshot.finish()));
     }
     if qq {
@@ -91,6 +91,8 @@ pub(super) fn read_native(
     account_id: String,
     task: &NativeImport,
     identity: &str,
+    since_ms: Option<i64>,
+    names: &QqNames,
 ) -> Result<Exchange, SourceError> {
     let name = format!("{}原库 · {}", platform.label(), &account_id[7..15]);
     let mut snapshot = Snapshot {
@@ -103,12 +105,12 @@ pub(super) fn read_native(
         messages: Vec::new(),
     };
     match platform {
-        Platform::Qq => read_qq_native(db, &mut snapshot, task, identity)?,
+        Platform::Qq => read_qq_native(db, &mut snapshot, task, identity, since_ms, names)?,
         Platform::Wechat => {
             if !has_columns(db, "message", WECHAT_MESSAGES)? {
                 return Err(SourceError::Format("微信原库的消息表结构尚未支持".into()));
             }
-            read_wechat(db, &mut snapshot, Some(task))?;
+            read_wechat(db, &mut snapshot, Some(task), since_ms)?;
         }
         Platform::Mock => unreachable!(),
     }
@@ -208,6 +210,128 @@ fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
     Ok(row.get::<_, Option<String>>(index)?.unwrap_or_default())
 }
 
+fn unnamed(label: &str, id: &str) -> String {
+    let fingerprint = format!("{:x}", Sha256::digest(id.as_bytes()));
+    format!("{label} · {}", &fingerprint[..5])
+}
+
+#[derive(Clone)]
+struct Contact {
+    remark: Option<String>,
+    nickname: Option<String>,
+}
+
+impl Contact {
+    fn new(remark: String, nickname: String) -> Self {
+        let present = |value: String| (!value.trim().is_empty()).then(|| value.trim().to_owned());
+        Self {
+            remark: present(remark),
+            nickname: present(nickname),
+        }
+    }
+
+    fn display(&self) -> Option<&str> {
+        self.remark.as_deref().or(self.nickname.as_deref())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct QqNames {
+    groups: BTreeMap<String, Contact>,
+    contacts: BTreeMap<String, Contact>,
+    members: BTreeMap<String, BTreeMap<String, Contact>>,
+}
+
+impl QqNames {
+    pub(super) fn read(&mut self, db: &Connection) -> Result<(), SourceError> {
+        for table in ["group_list", "group_detail_info_ver1"] {
+            if !has_columns(db, table, &["60001", "60007"])? {
+                continue;
+            }
+            let remark = if has_columns(db, table, &["60026"])? {
+                r#"CAST("60026" AS TEXT)"#
+            } else {
+                "NULL"
+            };
+            let mut stmt = db
+                .prepare(&format!(
+                    r#"SELECT CAST("60001" AS TEXT), {remark}, CAST("60007" AS TEXT) FROM {table}"#
+                ))
+                .map_err(sqlite_error)?;
+            let mut rows = stmt.query([]).map_err(sqlite_error)?;
+            while let Some(row) = rows.next().map_err(sqlite_error)? {
+                let id = text(row, 0).map_err(sqlite_error)?;
+                let current = Contact::new(
+                    text(row, 1).map_err(sqlite_error)?,
+                    text(row, 2).map_err(sqlite_error)?,
+                );
+                if current.display().is_some() {
+                    let group = self
+                        .groups
+                        .entry(id)
+                        .or_insert_with(|| Contact::new(String::new(), String::new()));
+                    if current.remark.is_some() {
+                        group.remark = current.remark;
+                    }
+                    if current.nickname.is_some() {
+                        group.nickname = current.nickname;
+                    }
+                }
+            }
+        }
+        if has_columns(
+            db,
+            "group_member3",
+            &["60001", "1000", "1002", "64003", "20002"],
+        )? {
+            let mut stmt = db.prepare(r#"SELECT CAST("60001" AS TEXT), CAST("1000" AS TEXT), CAST("1002" AS TEXT), CAST("64003" AS TEXT), CAST("20002" AS TEXT) FROM group_member3"#).map_err(sqlite_error)?;
+            let mut rows = stmt.query([]).map_err(sqlite_error)?;
+            while let Some(row) = rows.next().map_err(sqlite_error)? {
+                let group = text(row, 0).map_err(sqlite_error)?;
+                put_qq_contact(self.members.entry(group).or_default(), row, 1)?;
+            }
+        }
+        if has_columns(db, "profile_info_v6", &["1000", "1002", "20009", "20002"])? {
+            let mut stmt = db.prepare(r#"SELECT CAST("1000" AS TEXT), CAST("1002" AS TEXT), CAST("20009" AS TEXT), CAST("20002" AS TEXT) FROM profile_info_v6"#).map_err(sqlite_error)?;
+            let mut rows = stmt.query([]).map_err(sqlite_error)?;
+            while let Some(row) = rows.next().map_err(sqlite_error)? {
+                put_qq_contact(&mut self.contacts, row, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn contact(&self, uid: &str, number: &str) -> Option<&Contact> {
+        self.contacts.get(uid).or_else(|| self.contacts.get(number))
+    }
+
+    fn group_member(&self, group: &str, uid: &str, number: &str) -> Option<&Contact> {
+        let room = self.members.get(group)?;
+        room.get(uid).or_else(|| room.get(number))
+    }
+}
+
+fn put_qq_contact(
+    target: &mut BTreeMap<String, Contact>,
+    row: &Row<'_>,
+    offset: usize,
+) -> Result<(), SourceError> {
+    let person = Contact::new(
+        text(row, offset + 2).map_err(sqlite_error)?,
+        text(row, offset + 3).map_err(sqlite_error)?,
+    );
+    if person.display().is_none() {
+        return Ok(());
+    }
+    for i in offset..=offset + 1 {
+        let key = text(row, i).map_err(sqlite_error)?;
+        if !key.is_empty() && key != "0" {
+            target.insert(key, person.clone());
+        }
+    }
+    Ok(())
+}
+
 fn qq_identity(uid: String, number: Option<i64>) -> Option<(String, String)> {
     let number = number
         .filter(|value| *value > 0)
@@ -229,7 +353,15 @@ fn read_qq(
     let mut stmt = db.prepare(query).map_err(sqlite_error)?;
     let mut rows = stmt.query([]).map_err(sqlite_error)?;
     while let Some(row) = rows.next().map_err(sqlite_error)? {
-        let (name, message) = qq_message(row, kind)?;
+        let (mut name, mut message) = qq_message(row, kind)?;
+        if kind == ConversationKind::Group {
+            name = unnamed("未命名群聊", &message.conversation_id);
+            message.sender_name = if message.is_self {
+                "我".into()
+            } else {
+                unnamed("未命名成员", &message.sender_id)
+            };
+        }
         snapshot.add(kind, name, message)?;
     }
     Ok(())
@@ -302,6 +434,8 @@ fn read_qq_native(
     snapshot: &mut Snapshot,
     task: &NativeImport,
     identity: &str,
+    since_ms: Option<i64>,
+    names: &QqNames,
 ) -> Result<(), SourceError> {
     const REQUIRED: &[&str] = &[
         "40001", "40050", "40013", "40020", "40033", "40021", "40030", "40011", "40800",
@@ -311,19 +445,39 @@ fn read_qq_native(
     {
         return Err(SourceError::Format("QQ NT 原库的消息表结构尚未支持".into()));
     }
-    let mut stmt = db
-        .prepare(
+    // These optional message fields fill gaps when the user or group is absent from the profile cache.
+    let select = |table: &str, group| -> Result<String, SourceError> {
+        let mut names = Vec::new();
+        for column in ["40090", "40093"] {
+            names.push(if has_columns(db, table, &[column])? {
+                format!(r#"CAST("{column}" AS TEXT)"#)
+            } else {
+                "NULL".into()
+            });
+        }
+        Ok(format!(
             r#"SELECT "40001", "40050" AS time, "40013", "40020", CAST("40033" AS INTEGER),
-                  CAST("40021" AS TEXT), CAST("40030" AS INTEGER), "40011", "40800", 0
-             FROM c2c_msg_table WHERE "40050" > 0
-           UNION ALL
-           SELECT "40001", "40050", "40013", "40020", CAST("40033" AS INTEGER),
-                  CAST("40021" AS TEXT), CAST("40030" AS INTEGER), "40011", "40800", 1
-             FROM group_msg_table WHERE "40050" > 0
-           ORDER BY time DESC, 1 DESC, 10 LIMIT ?"#,
-        )
+                  CAST("40021" AS TEXT), CAST("40030" AS INTEGER), "40011", "40800", {group}, {}
+             FROM {table} WHERE "40050" >= ?1"#,
+            names.join(",")
+        ))
+    };
+    let sql = format!(
+        "{} UNION ALL {} ORDER BY time DESC, 1 DESC, 10 LIMIT ?2",
+        select("c2c_msg_table", 0)?,
+        select("group_msg_table", 1)?
+    );
+    let mut stmt = db.prepare(&sql).map_err(sqlite_error)?;
+    let mut rows = stmt
+        .query([
+            since_ms.map_or(1, |ms| (ms / 1000).max(1)),
+            if since_ms.is_some() {
+                -1
+            } else {
+                NATIVE_MESSAGE_LIMIT
+            },
+        ])
         .map_err(sqlite_error)?;
-    let mut rows = stmt.query([NATIVE_MESSAGE_LIMIT]).map_err(sqlite_error)?;
     while let Some(row) = rows.next().map_err(sqlite_error)? {
         task.check()?;
         let kind = if row.get::<_, i64>(9).map_err(sqlite_error)? == 0 {
@@ -343,8 +497,68 @@ fn read_qq_native(
         let blob: Option<Vec<u8>> = row.get(8).map_err(sqlite_error)?;
         let message_type: i64 = row.get(7).map_err(sqlite_error)?;
         let content = qq_proto_content(message_type, blob.as_deref().unwrap_or_default());
-        let (name, message) = qq_row(row, kind, Some(identity), content)?;
-        snapshot.add(kind, name, message)?;
+        let (_, mut message) = qq_row(row, kind, Some(identity), content)?;
+        let group = row
+            .get::<_, Option<i64>>(6)
+            .map_err(sqlite_error)?
+            .unwrap_or(0)
+            .to_string();
+        let sender = row
+            .get::<_, Option<i64>>(4)
+            .map_err(sqlite_error)?
+            .unwrap_or(0)
+            .to_string();
+        let group_key = if group != "0" {
+            group.as_str()
+        } else {
+            message
+                .conversation_id
+                .strip_prefix("group:")
+                .unwrap_or_default()
+        };
+        let peer_id = message
+            .conversation_id
+            .strip_prefix("direct:")
+            .unwrap_or_default();
+        let display = if kind == ConversationKind::Group {
+            names
+                .groups
+                .get(group_key)
+                .and_then(Contact::display)
+                .map_or_else(|| unnamed("未命名群聊", group_key), str::to_owned)
+        } else {
+            names
+                .contact(peer_id, &group)
+                .and_then(Contact::display)
+                .map_or_else(|| unnamed("未命名私聊", peer_id), str::to_owned)
+        };
+        let account = names.contact(&message.sender_id, &sender);
+        let card = (kind == ConversationKind::Group)
+            .then(|| names.group_member(group_key, &message.sender_id, &sender))
+            .flatten();
+        let in_message = Contact::new(
+            text(row, 10).map_err(sqlite_error)?,
+            text(row, 11).map_err(sqlite_error)?,
+        );
+        message.sender_name = account
+            .and_then(|person| person.remark.as_deref())
+            .or_else(|| card.and_then(|person| person.remark.as_deref()))
+            .or(in_message.remark.as_deref())
+            .or_else(|| account.and_then(|person| person.nickname.as_deref()))
+            .or_else(|| card.and_then(|person| person.nickname.as_deref()))
+            .or(in_message.nickname.as_deref())
+            .filter(|name| *name != message.sender_id && *name != sender)
+            .map_or_else(
+                || {
+                    if message.is_self {
+                        "我".into()
+                    } else {
+                        unnamed("未命名成员", &message.sender_id)
+                    }
+                },
+                str::to_owned,
+            );
+        snapshot.add(kind, display, message)?;
     }
     Ok(())
 }
@@ -490,6 +704,7 @@ fn read_wechat(
     db: &Connection,
     snapshot: &mut Snapshot,
     task: Option<&NativeImport>,
+    since_ms: Option<i64>,
 ) -> Result<(), SourceError> {
     let mut contacts = BTreeMap::new();
     if has_columns(db, "rcontact", WECHAT_CONTACTS)? {
@@ -504,28 +719,27 @@ fn read_wechat(
             let id = text(row, 0).map_err(sqlite_error)?;
             let remark = text(row, 1).map_err(sqlite_error)?;
             let nick = text(row, 2).map_err(sqlite_error)?;
-            let name = if remark.trim().is_empty() {
-                nick
-            } else {
-                remark
-            };
-            if !id.is_empty() && !name.trim().is_empty() {
-                contacts.insert(id, name);
+            if !id.is_empty() {
+                contacts.insert(id, Contact::new(remark, nick));
             }
         }
     }
+    let rooms = wechat_rooms(db, task)?;
     let mut stmt = db.prepare(if task.is_some() {
         "SELECT rowid, msgSvrId, type, isSend, createTime, talker, CAST(content AS BLOB)
-         FROM message WHERE createTime > 0 AND talker <> '' ORDER BY createTime DESC, rowid DESC LIMIT ?"
+         FROM message WHERE createTime >= ?1 AND talker <> '' ORDER BY createTime DESC, rowid DESC LIMIT ?2"
     } else {
-        "SELECT rowid, msgSvrId, type, isSend, createTime, talker, CAST(content AS BLOB) FROM message LIMIT ?"
+        "SELECT rowid, msgSvrId, type, isSend, createTime, talker, CAST(content AS BLOB) FROM message WHERE ?1 IS NOT NULL LIMIT ?2"
     }).map_err(sqlite_error)?;
     let mut rows = stmt
-        .query([if task.is_some() {
-            NATIVE_MESSAGE_LIMIT
-        } else {
-            -1
-        }])
+        .query([
+            since_ms.unwrap_or(1),
+            if task.is_some() && since_ms.is_none() {
+                NATIVE_MESSAGE_LIMIT
+            } else {
+                -1
+            },
+        ])
         .map_err(sqlite_error)?;
     while let Some(row) = rows.next().map_err(sqlite_error)? {
         if let Some(task) = task {
@@ -562,14 +776,34 @@ fn read_wechat(
         } else {
             (talker.as_str(), payload.as_ref())
         };
+        let room = rooms.get(&talker);
         let sender_name = match sender {
-            "wechat:self" => "本方".into(),
+            "wechat:self" => room
+                .and_then(|item| item.own.as_deref())
+                .unwrap_or("我")
+                .into(),
             "wechat:system" => "系统".into(),
             "wechat:unknown" => "未知群成员".into(),
-            _ => contacts
-                .get(sender)
-                .cloned()
-                .unwrap_or_else(|| sender.into()),
+            _ => {
+                let person = contacts.get(sender);
+                person
+                    .and_then(|person| person.remark.as_deref())
+                    .or_else(|| {
+                        room.and_then(|item| item.members.get(sender))
+                            .map(String::as_str)
+                    })
+                    .or_else(|| person.and_then(|person| person.nickname.as_deref()))
+                    .map_or_else(
+                        || {
+                            if is_group {
+                                unnamed("未命名成员", sender)
+                            } else {
+                                sender.into()
+                            }
+                        },
+                        str::to_owned,
+                    )
+            }
         };
         let content = match msg_type {
             1 => Content::Text {
@@ -589,8 +823,18 @@ fn read_wechat(
         let sender_id = sender.to_owned();
         let name = contacts
             .get(&talker)
-            .cloned()
-            .unwrap_or_else(|| talker.clone());
+            .and_then(Contact::display)
+            .or_else(|| room.and_then(|item| item.name.as_deref()))
+            .map_or_else(
+                || {
+                    if is_group {
+                        unnamed("未命名群聊", &talker)
+                    } else {
+                        talker.clone()
+                    }
+                },
+                str::to_owned,
+            );
         snapshot.add(
             kind,
             name,
@@ -611,6 +855,97 @@ fn read_wechat(
         )?;
     }
     Ok(())
+}
+
+#[derive(prost::Message)]
+struct WechatRoomData {
+    #[prost(message, repeated, tag = "1")]
+    members: Vec<WechatRoomMember>,
+}
+
+#[derive(prost::Message)]
+struct WechatRoomMember {
+    #[prost(string, tag = "1")]
+    id: String,
+    #[prost(string, tag = "2")]
+    display: String,
+}
+
+#[derive(Default)]
+struct WechatRoom {
+    name: Option<String>,
+    own: Option<String>,
+    members: BTreeMap<String, String>,
+}
+
+fn wechat_rooms(
+    db: &Connection,
+    task: Option<&NativeImport>,
+) -> Result<BTreeMap<String, WechatRoom>, SourceError> {
+    let mut rooms = BTreeMap::new();
+    if !has_columns(db, "chatroom", &["chatroomname"])? {
+        return Ok(rooms);
+    }
+    let mut fields = Vec::new();
+    for (column, kind) in [
+        ("chatroomnick", "TEXT"),
+        ("selfdisplayname", "TEXT"),
+        ("roomdata", "BLOB"),
+        ("memberlist", "TEXT"),
+        ("displayname", "TEXT"),
+    ] {
+        fields.push(if has_columns(db, "chatroom", &[column])? {
+            format!("CAST({column} AS {kind})")
+        } else {
+            "NULL".into()
+        });
+    }
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT chatroomname, {} FROM chatroom",
+            fields.join(",")
+        ))
+        .map_err(sqlite_error)?;
+    let mut rows = stmt.query([]).map_err(sqlite_error)?;
+    while let Some(row) = rows.next().map_err(sqlite_error)? {
+        if let Some(task) = task {
+            task.check()?;
+        }
+        let id = text(row, 0).map_err(sqlite_error)?;
+        let name = text(row, 1).map_err(sqlite_error)?;
+        let own = text(row, 2).map_err(sqlite_error)?;
+        let mut room = WechatRoom {
+            name: (!name.trim().is_empty() && name != id).then_some(name),
+            own: (!own.trim().is_empty()).then_some(own),
+            ..Default::default()
+        };
+        let blob: Option<Vec<u8>> = row.get(3).map_err(sqlite_error)?;
+        if let Some(blob) = blob
+            && let Ok(metadata) = WechatRoomData::decode(blob.as_slice())
+        {
+            for member in metadata.members {
+                if !member.id.is_empty()
+                    && !member.display.trim().is_empty()
+                    && member.display != member.id
+                {
+                    room.members.insert(member.id, member.display);
+                }
+            }
+        }
+        let member_list = text(row, 4).map_err(sqlite_error)?;
+        let display_list = text(row, 5).map_err(sqlite_error)?;
+        let ids = member_list.split(';');
+        let names = display_list.split('、');
+        if ids.clone().count() == names.clone().count() {
+            for (id, name) in ids.zip(names) {
+                if !id.is_empty() && !name.trim().is_empty() && id != name {
+                    room.members.entry(id.into()).or_insert_with(|| name.into());
+                }
+            }
+        }
+        rooms.insert(id, room);
+    }
+    Ok(rooms)
 }
 
 #[cfg(test)]

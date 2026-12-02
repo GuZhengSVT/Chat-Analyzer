@@ -1,7 +1,7 @@
 use analyzer_core::{Dataset, Job, Prepared, Report, RunOptions, Template};
 use analyzer_provider::{Credentials, ModelProvider, OpenAiProvider, Part, Profile};
 use analyzer_source::{Query, Scope};
-use analyzer_source_import::{NativeImport, NativeKind};
+use analyzer_source_import::{ImportedSource, NativeImport, NativeKind};
 use analyzer_storage::{Collection, Store};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -88,6 +88,54 @@ impl Engine {
         }))
     }
 
+    pub fn chat_library(&self) -> Result<Arc<SourceHandle>, AppError> {
+        Ok(Arc::new(SourceHandle {
+            dataset: Dataset::library(self.store.clone()).map_err(fail)?,
+            store: self.store.clone(),
+        }))
+    }
+
+    pub fn save_chat_file(
+        &self,
+        path: String,
+        task: Option<Arc<NativeImportTask>>,
+    ) -> Result<u64, AppError> {
+        let data = ImportedSource::from_path(Path::new(&path))
+            .map_err(fail)?
+            .into_data();
+        self.store
+            .save_chat_data(&data, false, || {
+                task.as_ref().is_some_and(|task| task.0.cancelled())
+            })
+            .map_err(fail)
+    }
+
+    pub fn sync_native(
+        &self,
+        path: String,
+        platform: String,
+        identity: String,
+        task: Arc<NativeImportTask>,
+    ) -> Result<u64, AppError> {
+        let identity = Zeroizing::new(identity);
+        let kind = native_kind(&platform)?;
+        let (source, account) = NativeImport::account(kind, &identity);
+        // Replay a recent interval so that late arrivals and changed names are seen again.
+        let since = self
+            .store
+            .chat_native_mark(source, &account)
+            .map_err(fail)?
+            .map(|time| time.saturating_sub(86_400_000));
+        let data = task
+            .0
+            .load_since(kind, Path::new(&path), &identity, since)
+            .map_err(fail)?
+            .into_data();
+        self.store
+            .save_chat_data(&data, true, || task.0.cancelled())
+            .map_err(fail)
+    }
+
     pub fn import_native(
         &self,
         path: String,
@@ -96,11 +144,7 @@ impl Engine {
         task: Arc<NativeImportTask>,
     ) -> Result<Arc<SourceHandle>, AppError> {
         let identity = Zeroizing::new(identity);
-        let kind = match platform.as_str() {
-            "qq" => NativeKind::Qq,
-            "wechat" => NativeKind::Wechat,
-            _ => return Err(fail("未知的原库类型")),
-        };
+        let kind = native_kind(&platform)?;
         Ok(Arc::new(SourceHandle {
             dataset: Dataset::open_native(Path::new(&path), kind, &identity, &task.0)
                 .map_err(fail)?,
@@ -221,6 +265,40 @@ impl Engine {
         self.store.delete(Collection::History, &id).map_err(fail)
     }
 
+    pub fn clear_reports(&self) -> Result<u64, AppError> {
+        self.store.clear_reports().map_err(fail)
+    }
+
+    pub fn delete_chats(&self, group_days: Option<u32>) -> Result<u64, AppError> {
+        let cutoff = group_days
+            .map(|days| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(fail)?;
+                Ok::<_, AppError>(
+                    (now.as_millis() as i64).saturating_sub(i64::from(days) * 86_400_000),
+                )
+            })
+            .transpose()?;
+        self.store.clean_chats(cutoff).map_err(fail)
+    }
+
+    pub fn rename_chat(
+        &self,
+        scope_json: String,
+        sender_id: Option<String>,
+        name: String,
+    ) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(fail("名称最多 80 字且不能包含控制字符"));
+        }
+        let scope: Scope = decode(&scope_json)?;
+        self.store
+            .chat_alias(&scope, sender_id.as_deref(), name)
+            .map_err(fail)
+    }
+
     pub fn clear_retries(&self) -> Result<(), AppError> {
         self.store.clear_chunks().map_err(fail)
     }
@@ -233,6 +311,14 @@ impl Engine {
         self.store
             .put(Collection::Settings, &id, &value)
             .map_err(fail)
+    }
+}
+
+fn native_kind(name: &str) -> Result<NativeKind, AppError> {
+    match name {
+        "qq" => Ok(NativeKind::Qq),
+        "wechat" => Ok(NativeKind::Wechat),
+        _ => Err(fail("未知的原库类型")),
     }
 }
 
@@ -249,6 +335,10 @@ impl NativeImportTask {
     pub fn cancel(&self) {
         self.0.cancel();
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -261,7 +351,7 @@ pub struct SourceHandle {
 impl SourceHandle {
     pub fn index(&self, scopes_json: String) -> Result<String, AppError> {
         let scopes: Vec<Scope> = decode(&scopes_json)?;
-        encode(&self.dataset.index(&scopes))
+        encode(&self.dataset.index(&scopes).map_err(fail)?)
     }
 
     pub fn prepare(&self, query_json: String) -> Result<Arc<PreviewHandle>, AppError> {

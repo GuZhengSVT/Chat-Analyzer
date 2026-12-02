@@ -27,6 +27,7 @@ dependencies = [
  "analyzer-source",
  "analyzer-source-import",
  "analyzer-storage",
+ "async-trait",
  "chrono",
  "futures-util",
  "serde",
@@ -114,6 +115,7 @@ dependencies = [
 name = "analyzer-storage"
 version = "0.1.0"
 dependencies = [
+ "analyzer-source",
  "rusqlite",
  "serde",
  "serde_json",

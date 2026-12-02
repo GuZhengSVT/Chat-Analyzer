@@ -92,7 +92,8 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
     }
     fun back() {
         model.navigate(when (model.screen) {
-            Screen.Filter, Screen.History, Screen.Settings, Screen.Templates -> Screen.Home
+            Screen.Filter, Screen.History, Screen.Settings -> Screen.Home
+            Screen.Templates, Screen.SettingsAnalysis, Screen.SettingsAppearance, Screen.SettingsData, Screen.SettingsUsage -> Screen.Settings
             Screen.Preview -> Screen.Filter
             Screen.Running -> Screen.Preview
             Screen.Report -> if (model.report?.id == model.liveReportId) Screen.Preview else Screen.History
@@ -113,23 +114,27 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
                     Screen.History -> "历史记录"
                     Screen.Templates -> "提示词模板"
                     Screen.Settings -> "设置"
+                    Screen.SettingsAnalysis -> "模型与分析"
+                    Screen.SettingsAppearance -> "外观"
+                    Screen.SettingsData -> "导入与数据"
+                    Screen.SettingsUsage -> "模型用量"
                     Screen.Providers -> "模型提供商"
                 }) },
                 navigationIcon = {
-                    if (model.screen in setOf(Screen.Filter, Screen.Preview, Screen.Running, Screen.Report, Screen.Providers)) {
+                    if (model.screen in setOf(Screen.Filter, Screen.Preview, Screen.Running, Screen.Report, Screen.Providers, Screen.Templates, Screen.SettingsAnalysis, Screen.SettingsAppearance, Screen.SettingsData, Screen.SettingsUsage)) {
                         TextButton(onClick = ::back, enabled = !model.busy) { Text("返回") }
                     }
                 },
             )
         },
         bottomBar = {
-            if (model.screen in setOf(Screen.Home, Screen.History, Screen.Templates, Screen.Settings)) {
+            if (model.screen in setOf(Screen.Home, Screen.History, Screen.Settings)) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp) {
                     Row(
                         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 8.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        for ((target, label) in listOf(Screen.Home to "首页", Screen.History to "历史", Screen.Templates to "模板", Screen.Settings to "设置")) {
+                        for ((target, label) in listOf(Screen.Home to "首页", Screen.History to "历史", Screen.Settings to "设置")) {
                             if (model.screen == target) FilledTonalButton(onClick = { model.navigate(target) }, modifier = Modifier.weight(1f)) { Text(label) }
                             else TextButton(onClick = { model.navigate(target) }, modifier = Modifier.weight(1f)) { Text(label) }
                         }
@@ -151,6 +156,10 @@ internal fun AnalyzerApp(model: AnalyzerModel) {
                     Screen.History -> History(model)
                     Screen.Templates -> TemplatesScreen(model)
                     Screen.Settings -> SettingsScreen(model)
+                    Screen.SettingsAnalysis -> AnalysisSettings(model)
+                    Screen.SettingsAppearance -> AppearanceSettings(model)
+                    Screen.SettingsData -> DataSettings(model)
+                    Screen.SettingsUsage -> UsageSettings(model)
                     Screen.Providers -> ProvidersScreen(model)
                 }
             }
@@ -193,12 +202,12 @@ internal fun Field(value: String, update: (String) -> Unit, label: String, numer
 }
 
 @Composable
-internal fun Toggle(label: String, checked: Boolean, set: (Boolean) -> Unit) {
+internal fun Toggle(label: String, checked: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox, onValueChange = set),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = set),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
-        Checkbox(checked, onCheckedChange = null)
+        Checkbox(checked, onCheckedChange = null, enabled = enabled)
         Text(label)
     }
 }
@@ -216,27 +225,24 @@ internal fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
 
 private fun <T> List<T>.toggle(item: T) = if (item in this) this - item else this + item
 
+private data class AliasTarget(val scope: Scope, val sender: String?, val current: String)
+
 @Composable
 private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
-    var confirmNative by remember { mutableStateOf(false) }
     Page {
         val source = model.index?.status
         ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("开始聊天分析", style = MaterialTheme.typography.headlineSmall)
-                Text(source?.let { "${it.label} · ${it.messageCount} 条消息" } ?: "导入聊天记录，或使用内置模拟群聊体验筛选和预览。")
-                Button(onClick = onImport, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("导入聊天文件") }
-                OutlinedButton(onClick = { confirmNative = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-                    Text("读取本机 QQ / 微信原库")
-                }
-                OutlinedButton(onClick = model::mock, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("加载模拟数据") }
-                if (source != null) {
-                    TextButton(onClick = { model.navigate(Screen.Filter) }, enabled = !model.busy) { Text("使用当前数据") }
+                Text(source?.let { "${it.label} · ${it.messageCount} 条消息" } ?: "同步本机聊天记录或导入聊天文件。")
+                val action = Modifier.fillMaxWidth()
+                OutlinedButton(onClick = model::syncNative, enabled = !model.busy, modifier = action) { Text("读取本机 QQ / 微信原库") }
+                OutlinedButton(onClick = onImport, enabled = !model.busy, modifier = action) { Text("导入聊天文件") }
+                OutlinedButton(onClick = { model.navigate(Screen.Filter) }, enabled = source != null && !model.busy, modifier = action) {
+                    Text("使用当前数据")
                 }
             }
         }
-        Section("数据源兼容性")
-        Text("支持 QQBackup 结构化 SQLite、微信明文 SQLite 快照和 Chat Analyzer 交换格式。", style = MaterialTheme.typography.bodySmall)
         if (source != null) {
             Section("快捷分析")
             Choices {
@@ -264,33 +270,6 @@ private fun Home(model: AnalyzerModel, onImport: () -> Unit) {
             model.history.take(3).forEach { report -> ReportCard(report) { model.report(report.id) } }
         }
     }
-    if (confirmNative) {
-        AlertDialog(
-            onDismissRequest = { confirmNative = false },
-            title = { Text("只读查找聊天原库") },
-            text = { Text("需要设备 Root 管理器授权。选择原库后在本机解密，最多载入最近 20,000 条记录。") },
-            confirmButton = {
-                TextButton(onClick = { confirmNative = false; model.findNative() }) { Text("查找原库") }
-            },
-            dismissButton = { TextButton(onClick = { confirmNative = false }) { Text("取消") } },
-        )
-    }
-    model.nativeChoices?.let { files ->
-        AlertDialog(
-            onDismissRequest = { model.nativeChoices = null },
-            title = { Text("选择要读取的原库") },
-            text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    files.forEach { file ->
-                        TextButton(onClick = { model.importNative(file) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("${platformLabel(file.platform)} · ${formatTime(file.modifiedMs)} · ${file.size / 1024} KiB")
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { model.nativeChoices = null }) { Text("取消") } },
-        )
-    }
 }
 
 @Composable
@@ -311,6 +290,9 @@ private fun Filter(model: AnalyzerModel) {
     var start by remember { mutableStateOf(current.startTimeMs?.let(::formatTime).orEmpty()) }
     var end by remember { mutableStateOf(current.endTimeMs?.let(::formatTime).orEmpty()) }
     var quick by remember { mutableStateOf(0L) }
+    var alias by remember { mutableStateOf<AliasTarget?>(null) }
+    var editMembers by remember { mutableStateOf(false) }
+    val selectedGroup = available.firstOrNull { current.scopes.singleOrNull() == it.scope && it.kind == "group" }
 
     fun changeScope(value: Query) = model.updateScope(value.copy(scopes = emptyList(), senders = emptyList()))
 
@@ -348,6 +330,12 @@ private fun Filter(model: AnalyzerModel) {
                 }
             }
             if (matches.size > 40) Text("搜索以查找其余会话")
+        }
+        if (selectedGroup != null) {
+            Choices {
+                OutlinedButton(onClick = { alias = AliasTarget(selectedGroup.scope, null, selectedGroup.name) }) { Text("修改群名称") }
+                OutlinedButton(onClick = { editMembers = true }) { Text("群成员备注") }
+            }
         }
         Field(memberSearch, { memberSearch = it }, "搜索成员")
         Choices {
@@ -401,6 +389,49 @@ private fun Filter(model: AnalyzerModel) {
                 } catch (error: Exception) { model.message = error.message ?: "检查筛选条件" }
             },
         ) { Text("预览消息") }
+    }
+    if (editMembers && selectedGroup != null) {
+        var search by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editMembers = false },
+            title = { Text("选择群成员") },
+            text = {
+                Column {
+                    Field(search, { search = it }, "搜索成员")
+                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                        model.members.filter { it.name.contains(search, ignoreCase = true) }.take(60).forEach { member ->
+                            TextButton(onClick = {
+                                editMembers = false
+                                alias = AliasTarget(selectedGroup.scope, member.id, member.name)
+                            }) { Text(member.name) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { editMembers = false }) { Text("取消") } },
+        )
+    }
+    alias?.let { target ->
+        var name by remember(target) { mutableStateOf(target.current) }
+        AlertDialog(
+            onDismissRequest = { alias = null },
+            title = { Text(if (target.sender == null) "自定义群名称" else "自定义成员备注") },
+            text = { Field(name, { name = it }, "名称") },
+            confirmButton = {
+                TextButton(onClick = {
+                    alias = null
+                    model.saveAlias(target.scope, target.sender, name)
+                }, enabled = name.trim().isNotEmpty()) { Text("保存") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { alias = null }) { Text("取消") }
+                    TextButton(onClick = { alias = null; model.saveAlias(target.scope, target.sender, "") }) {
+                        Text("恢复原名")
+                    }
+                }
+            },
+        )
     }
 }
 

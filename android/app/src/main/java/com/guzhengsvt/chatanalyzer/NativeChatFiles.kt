@@ -3,6 +3,7 @@ package com.guzhengsvt.chatanalyzer
 import android.content.Context
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -36,7 +37,24 @@ internal class NativeChatFiles(private val context: Context) {
     }
 
     suspend fun copySnapshot(source: NativeChatFile, target: File) {
-        val path = source.path // Only accepted paths from the fixed discovery script reach this call.
+        copySnapshotPath(source.path, target)
+        if (source.platform == "qq") {
+            for (name in listOf("group_info.db", "profile_info.db")) {
+                val path = source.path.substringBeforeLast('/') + "/" + name
+                if (readRoot("if [ -f '$path' ]; then echo yes; fi") { it.bufferedReader().readLine() } != "yes") continue
+                val companion = File(target.parentFile, name)
+                try {
+                    copySnapshotPath(path, companion)
+                } catch (failure: CancellationException) { throw failure }
+                catch (_: Exception) {
+                    companion.delete()
+                    File(companion.path + "-wal").delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun copySnapshotPath(path: String, target: File) {
         val wal = File(target.path + "-wal")
         val quote = "'$path'"
         val stat = "stat -c '%i:%s:%y:%z' $quote; if [ -f $quote-wal ]; then stat -c '%i:%s:%y:%z' $quote-wal; fi"
