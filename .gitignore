@@ -1,0 +1,11 @@
+.DS_Store
+.local/
+target/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+**/build/
+dist/
+*.jks
+*.keystore
+.env

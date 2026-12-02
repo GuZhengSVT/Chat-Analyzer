@@ -1,0 +1,30 @@
+[package]
+name = "analyzer-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "chat_analyzer"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+analyzer-core.workspace = true
+analyzer-source.workspace = true
+analyzer-provider.workspace = true
+analyzer-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

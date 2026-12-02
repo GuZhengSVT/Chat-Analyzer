@@ -1,0 +1,8 @@
+<resources>
+    <color name="launcher_background">#006B5E</color>
+    <string name="app_name">Chat Analyzer</string>
+    <style name="Theme.ChatAnalyzer" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

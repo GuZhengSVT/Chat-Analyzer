@@ -1,0 +1,158 @@
+{
+  "format_version": 1,
+  "accounts": [
+    {
+      "id": "demo",
+      "name": "示例账号",
+      "platform": "mock"
+    }
+  ],
+  "conversations": [
+    {
+      "id": "release",
+      "name": "测试版发布讨论",
+      "kind": "group",
+      "account_id": "demo",
+      "platform": "mock"
+    },
+    {
+      "id": "direct",
+      "name": "小林",
+      "kind": "direct",
+      "account_id": "demo",
+      "platform": "mock"
+    }
+  ],
+  "messages": [
+    {
+      "id": "mock-1",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "me",
+      "sender_name": "我",
+      "timestamp_ms": 1790000000000,
+      "is_self": true,
+      "content": {
+        "type": "text",
+        "text": "周五发布测试版，今天确认三个验收项。"
+      }
+    },
+    {
+      "id": "mock-2",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "lin",
+      "sender_name": "小林",
+      "timestamp_ms": 1790000060000,
+      "is_self": false,
+      "content": {
+        "type": "text",
+        "text": "ARM64 APK 已打包，签名还要核对。"
+      }
+    },
+    {
+      "id": "mock-3",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "zhou",
+      "sender_name": "小周",
+      "timestamp_ms": 1790000120000,
+      "is_self": false,
+      "content": {
+        "type": "text",
+        "text": "文档评审延期到下午，版本号已更新。"
+      }
+    },
+    {
+      "id": "mock-4",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "lin",
+      "sender_name": "小林",
+      "timestamp_ms": 1790000180000,
+      "is_self": false,
+      "content": {
+        "type": "image",
+        "caption": "三个测试阶段的进度图",
+        "attachment": {
+          "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAIAAACwpMoFAAAA+UlEQVR4nO3RQQ2AMADAwNlAIl8k8ydBAirGSLmkCnpjO/apnfelhQ3A7QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8aYDL2/5YsCAAQMGDBjwHwMcD3A8wPEAxwMcD3A8wPEAxwMcD3A8wPEAxwMcD3A8wPEAxwMcD3A8wPEAxwMcD3A8wPEAxwMcrw/8wQDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHAxwPcDzA8QDHexP4AUUX9KKERccLAAAAAElFTkSuQmCC"
+        }
+      }
+    },
+    {
+      "id": "mock-5",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "zhou",
+      "sender_name": "小周",
+      "timestamp_ms": 1790000240000,
+      "is_self": false,
+      "content": {
+        "type": "text",
+        "text": "我负责签名核对，晚些时候同步结果。"
+      },
+      "reply_to": "mock-2"
+    },
+    {
+      "id": "mock-6",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "me",
+      "sender_name": "我",
+      "timestamp_ms": 1790000300000,
+      "is_self": true,
+      "content": {
+        "type": "text",
+        "text": "收到。把结果和安装步骤一起写进发布说明。"
+      }
+    },
+    {
+      "id": "mock-7",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "system",
+      "sender_name": "系统",
+      "timestamp_ms": 1790000360000,
+      "is_self": false,
+      "content": {
+        "type": "system",
+        "text": "小周修改了群公告。"
+      }
+    },
+    {
+      "id": "mock-8",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "direct",
+      "sender_id": "lin",
+      "sender_name": "小林",
+      "timestamp_ms": 1790000420000,
+      "is_self": false,
+      "content": {
+        "type": "text",
+        "text": "这是另一段私聊，周末见。"
+      }
+    },
+    {
+      "id": "mock-2",
+      "source": "mock",
+      "account_id": "demo",
+      "conversation_id": "release",
+      "sender_id": "lin",
+      "sender_name": "小林",
+      "timestamp_ms": 1790000060000,
+      "is_self": false,
+      "content": {
+        "type": "text",
+        "text": "ARM64 APK 已打包，签名还要核对。"
+      }
+    }
+  ]
+}

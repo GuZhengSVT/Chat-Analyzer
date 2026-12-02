@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.dependencies]
+analyzer-core = { path = "crates/analyzer-core" }
+analyzer-source = { path = "crates/analyzer-source" }
+analyzer-source-import = { path = "crates/analyzer-source-import" }
+analyzer-provider = { path = "crates/analyzer-provider" }
+analyzer-storage = { path = "crates/analyzer-storage" }
+analyzer-media = { path = "crates/analyzer-media" }
+analyzer-prompt = { path = "crates/analyzer-prompt" }
+async-trait = "0.1.89"
+base64 = "0.22.1"
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "serde"] }
+futures-util = "0.3.31"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "socks", "system-proxy"] }
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive", "rc"] }
+serde_json = "1.0.145"
+sha2 = "0.10.9"
+thiserror = "2.0.17"
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = { version = "0.7.17", features = ["rt"] }
+uniffi = "0.29.4"
+uuid = { version = "1.19.0", features = ["v4", "serde"] }
+wiremock = "0.6.5"
+tempfile = "3.23.0"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
