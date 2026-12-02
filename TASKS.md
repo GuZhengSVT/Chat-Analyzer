@@ -17,4 +17,6 @@
 - Phase 5：会话与成员默认折叠，按最近发言排序，群聊和私聊可置顶。收藏群可从首页发起总结。SQLite 重开后保留收藏与置顶。
 - Phase 6：28 项 Rust 测试通过。Android 16 ARM64 模拟器执行 9 项并通过，包括跨平台 Agent 和收藏快捷总结，另有 1 项实际模型端点测试按条件跳过。Release 通过 APK 签名、ARM64 ABI 和 16 KiB 静态对齐校验。Android 17 真机无线升级后核对安装包 SHA-256，以设备已有聊天库实测折叠、会话操作入口和 Agent 输入。
 
+首个公开发行使用 `v0.1.5`。源码提供中英文 README、MIT 协议和上游项目出处，Android 安装包随附组件许可。
+
 QQ / 微信版本验证与 Android 实测环境见 [兼容性清单](docs/COMPATIBILITY.md)。

@@ -8,4 +8,5 @@ android/local.properties
 dist/
 *.jks
 *.keystore
+*.p12
 .env

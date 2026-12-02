@@ -2,11 +2,11 @@
 
 ## 安装
 
-下载 ARM64 预览 APK，在运行 Android 10 或更新系统的 ARM64 手机上打开。系统若询问安装来源，按系统提示允许本次使用的浏览器或文件管理器安装应用。可以改用电脑上的 ADB：
+从 [GitHub Releases](https://github.com/GuZhengSVT/Chat-Analyzer/releases/latest) 下载 ARM64 APK，在运行 Android 10 或更新系统的 ARM64 手机上打开。系统若询问安装来源，按系统提示允许本次使用的浏览器或文件管理器安装应用。可以改用电脑上的 ADB：
 
 ```sh
 adb devices -l
-adb install -r dist/Chat-Analyzer-0.1.5-arm64-preview.apk
+adb install -r Chat-Analyzer-0.1.5-arm64.apk
 ```
 
 如 Android 报告签名不同，需要用与已装版本相同的签名构建 APK。应用的设置、模板和历史报告由手机本地保存，卸载应用会清除这些数据。

@@ -1,39 +1,51 @@
 # Chat Analyzer
 
-Chat Analyzer 是 Android 本地聊天记录分析工具。它用 Rust 整理聊天消息，通过 Jetpack Compose 提供筛选、预览和报告界面。你确认分析、点击收藏群的「总结」或在 Agent 中发送问题后，应用才会向自己配置的模型 API 发起请求。
+[English](README.en.md)
 
-## 当前版本 0.1.5
+Chat Analyzer 是 Android 上的本地聊天记录分析工具。它可以导入你有权访问的 QQ 和微信记录，筛选消息，再用你配置的模型查询、总结或分析图片。应用用 Rust 处理数据和模型请求，用 Kotlin 和 Jetpack Compose 渲染界面。
 
-- 支持 Android 10 及以上的 ARM64 设备。安装 `dist/Chat-Analyzer-0.1.5-arm64-preview.apk` 可体验预览版。
-- 「读取本机 QQ / 微信原库」通过用户授权的 Root 会话只读取得快照，并在设备内用 SQLCipher 解密。QQ 9.3.85 和微信 8.0.80 的真实消息解析已在 Android 17 真机验证。首次同步每库读取最近 20,000 条真实记录，后续增量写入应用私有明文 SQLite。
-- 「导入聊天文件」优先打开原生 Android「文件」，在原生组件不可用时可回退到已安装的 MT 管理器。支持 Chat Analyzer JSON v1 或 SQLite v1 交换快照、QQBackup 结构化 SQLite 和已解密的微信 SQLite 快照。
-- 支持 OpenAI Chat Completions、OpenAI Responses 和采用这两种协议的兼容服务。可以设置模型能力、流式输出、上下文长度、附加参数、代理与用量单价。
-- 群聊可收藏并在首页一键总结，群聊和私聊可置顶。Agent 支持用自然语言跨 QQ 和微信查询、问答及总结。模型可设置推理等级。
-- 支持启动时自动同步、旧群聊清理、批量删除报告和自定义群名、成员备注。默认分析报告是一份 3–5 条要点的简报。
+**0.1.5 正式版** · **Android 10+ / ARM64** · **MIT**
+
+[下载 APK](https://github.com/GuZhengSVT/Chat-Analyzer/releases/download/v0.1.5/Chat-Analyzer-0.1.5-arm64.apk) · [发布说明](https://github.com/GuZhengSVT/Chat-Analyzer/releases/tag/v0.1.5) · [安装与使用](docs/USER_GUIDE.md)
+
+## 功能
+
+- **读取聊天记录**。已授权 Root 的设备可只读同步本机 QQ NT 和微信原库，后续同步增量去重。也可选取可读 SQLite 快照或 Chat Analyzer JSON 文件，通过系统文件选择器导入。
+- **筛选与预览**。按平台、账号、会话、成员、时间和关键词选取消息，发送前可查看文字和已导入的图片。
+- **收藏、置顶与 Agent**。收藏群聊可以在首页一键总结最近 24 小时的文字。群聊和私聊都可置顶。Agent 支持跨 QQ 和微信查询、总结、查原话和追问。
+- **自定义模型**。支持 OpenAI Chat Completions、Responses 及兼容服务，可配置推理等级、流式输出、代理、提示词和费用单价。
+- **本地存储与命令行**。聊天库、报告与设置保存在设备上，API 密钥由 Android Keystore 保护。Rust CLI 提供 JSON 接口，可导入、查询和分析聊天记录。
+
+原库版本与图片支持范围见[兼容性清单](docs/COMPATIBILITY.md)。聊天正文、图片和 Agent 问题会在你发起相应请求时提交到所选模型服务。
 
 ## 开始使用
 
-1. 在 Android 的文件管理器打开 APK，并按系统提示安装。用 ADB 安装时可执行 `adb install -r dist/Chat-Analyzer-0.1.5-arm64-preview.apk`。
-2. 打开应用，在首页同步原库或导入文件，再选择「使用当前数据」。
-3. 选择会话、成员、时间和消息类型，点「预览消息」。勾选「图片」后，可以在消息卡片中打开图片。
-4. 从预览页添加模型，或者进入「设置 → 模型与分析 → 模型提供商」。填写自己的 Base URL、模型 ID 和服务所需凭证。
-5. 返回预览页，核对将发送的内容和服务地址后确认。结果可复制、分享或导出。若要在历史报告中回溯消息文本，应在发送前打开文本快照。
-
-预览 APK 使用本地签名。Android 更新安装要求新旧包使用同一签名。GitHub Actions 的每次预览构建使用独立签名。自行分发长期升级的版本，请保留自己的发布签名。
-
-- [完整安装与使用教程](docs/USER_GUIDE.md)
-- [JSON 与 SQLite 交换格式](docs/DATA_FORMAT.md)
-- [QQ / 微信兼容性与测试证据](docs/COMPATIBILITY.md)
-- [架构说明](docs/ARCHITECTURE.md)
-- [构建、签名与测试](docs/DEVELOPMENT.md)
-- [阶段与剩余工作](TASKS.md)
+1. 安装 APK，在首页导入文件或点击「读取本机 QQ / 微信原库」。
+2. 在「设置 → 模型与分析 → 模型提供商」填写服务地址、模型 ID 和所需凭证。
+3. 点「使用当前数据」筛选和预览，也可以直接在「Agent」提问。
 
 ## 从源码构建
 
-预装 JDK 21、Rust 1.100.1、`cargo-ndk` 4.1.2、Android SDK Platform 37.2、Build Tools 36.0.0 和 NDK 28.2.13676358。本地 C 工具链、Make 和 Perl 用于编译 SQLCipher 和 OpenSSL。设置 `JAVA_HOME` 与 `ANDROID_HOME` 后执行：
+使用 JDK 21、Rust 1.100.1、cargo-ndk 4.1.2、Android SDK 37.2、Build Tools 36.0.0 和 NDK 28.2.13676358。设置 `JAVA_HOME` 和 `ANDROID_HOME` 后执行以下命令。签名参数见[构建说明](docs/DEVELOPMENT.md)。
 
 ```sh
 rustup target add aarch64-linux-android
-cargo test --locked --workspace
-CHAT_ANALYZER_LOCAL_SIGNING=1 scripts/build-android.sh release
+scripts/build-android.sh release
+cargo build --locked --release -p analyzer-cli
 ```
+
+[架构](docs/ARCHITECTURE.md) · [交换格式](docs/DATA_FORMAT.md) · [开发进度](TASKS.md)
+
+## 参考项目
+
+以下项目提供了格式和读取方法的参考。Chat Analyzer 的适配器用 Rust 实现。
+
+| 项目 | 参考内容 |
+| --- | --- |
+| [QQBackup / QQDecrypt](https://github.com/QQBackup/QQDecrypt) | Android QQ NT 数据库容器、离线解密参数，以及群和成员的资料字段 |
+| [QQBackup / nt_msg_db_util](https://github.com/QQBackup/nt_msg_db_util) | QQ 消息 Protobuf 字段及明文 SQLite 导出格式 |
+| [ppwwyyxx / wechat-dump](https://github.com/ppwwyyxx/wechat-dump) | 微信 Android 明文库的消息、联系人表结构 |
+| [The-Aries / wechat-windows-to-mac](https://github.com/The-Aries/wechat-windows-to-mac) | Android 微信 `EnMicroMsg.db` 的离线 SQLCipher 参数 |
+| [Ujhhgtg / WeKit](https://github.com/Ujhhgtg/WeKit) | 微信群成员昵称在 `roomdata` Protobuf 中的字段 |
+
+具体参考版本见[兼容性清单](docs/COMPATIBILITY.md)。项目源码使用 [MIT 协议](LICENSE)。第三方组件遵循各自的[许可](android/app/src/main/assets/licenses/)。

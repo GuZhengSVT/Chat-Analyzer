@@ -70,6 +70,7 @@
 | 0.1.5 推理等级 | Rust HTTP 集成测试 | Chat Completions 发送 `reasoning_effort`，Responses 发送 `reasoning.effort`。测试覆盖默认省略及旧配置保留 |
 | 0.1.5 Agent 与收藏 | Android 16 ARM64 模拟器、确定性本地接口 | 从首页启动收藏群总结。Agent 根据同一问题查询两种来源，测试服务校验收到 QQ、微信昨天的各一条文本以及正确的推理等级 |
 | 0.1.5 Android Release | REDMI K80 Ultra，Android 17，HyperOS 4.0 | 无线原位升级，APK SHA-256 与本机构建一致。读取已有 24,044 条消息的聊天库，验证会话折叠、置顶与收藏入口和 Agent 输入。Agent 模型请求使用模拟器的测试聊天记录验收 |
+| 0.1.5 公开发行 | Android ARM64 Release | 正式版使用与 0.1.5 本地预览相同的签名证书，包含项目 MIT 许可及依赖声明。上表中的运行验证来自此前构建 |
 | 0.1.5 Rust CLI | macOS ARM64 | 本地导入、按指定会话筛选、输出 JSON 和跨进程读取收藏与置顶通过集成测试 |
 | 性能指标 | 中端真机 | 冷启动、查询和 PSS 的规格目标待实测 |
 
